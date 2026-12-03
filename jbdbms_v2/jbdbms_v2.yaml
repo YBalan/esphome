@@ -81,15 +81,16 @@ esp32:
         # This unit is an ESP32 rev3.0 (see "ESP32 Chip" in the boot log). Don't raise it:
         # an image needing a newer chip is refused by OTA ("Finishing update failed").
         minimum_chip_revision: "3.0"
-        # Main loop task stack (default 8192). Extra headroom for deep lambda/BLE/MQTT
-        # call chains (jkbms_v2 measured only ~5 KB free of 8192); it is taken from heap.
-        # Check "JBD Loop Stack Free" in HA history before trimming it.
-        loop_task_stack_size: 12288
-        # Both suggested by the device itself at boot (2026.10): flash vendor driver is
-        # GigaDevice, and the running bootloader already supports SRAM1 as IRAM (+40 KB).
-        # sram1_as_iram needs that bootloader: don't copy it to a unit that doesn't print the hint.
+        # Main loop task stack: left at the default 8192. It was 12288 (Nov 17-26) but
+        # "JBD Loop Stack Free" bottomed at ~9.2 KB of 12288 (peak use ~3 KB), and the stack
+        # is taken from the heap, which is the scarce resource here (see below).
+        # Flash vendor driver, suggested by the device itself at boot (2026.10): GigaDevice.
         flash_chip: gd
-        sram1_as_iram: true
+        # sram1_as_iram was removed (Nov 26): it hands ~40 KB of SRAM1 (bootloader DRAM) to
+        # IRAM, but this build leaves 64 KB of IRAM unused and the heap is the bottleneck:
+        # an out-of-memory abort in the API entity-list burst (operator new -> vector growth
+        # in APIConnection::schedule_message_, elf=b53081b6) with Heap Min Free ~24 KB.
+        # Do not re-enable unless the link fails on IRAM overflow.
     # Post-build hook: after every link the firmware ELF is copied to elf-archive/ as
     # firmware-<date>-<id>.elf, <id> being the "elf=" value of "JBD Last Panic". A panic can
     # only be decoded with the ELF of the build that was running; see elf_archive/.
