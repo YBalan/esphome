@@ -1,6 +1,15 @@
 logger:
   level: INFO
 
+preferences:
+  # Persist restored values soon after changes (avoids loss after reboot).
+  flash_write_interval: 30s
+
+api: # For Home Assistant
+  # Reboots if no API client has been connected for this long. Set to 0s to run
+  # the device without Home Assistant (webhooks over web_server only).
+  reboot_timeout: 5min
+
 # Surfaces the last reset reason (e.g. "Task watchdog", "Brownout", "Software")
 # and free heap on boot + periodically, so reboots are diagnosable.
 debug:
@@ -31,7 +40,11 @@ wifi:
     ssid: ${ap_ssid}
     password: ${ap_password}
   fast_connect: true
+  # Keep the radio awake so webhook requests are answered without delay.
+  power_save_mode: NONE
   reboot_timeout: 0s
+  # No background roam scans while connected.
+  post_connect_roaming: false
 
 captive_portal:
 
@@ -41,6 +54,12 @@ captive_portal:
 # credentials are cleared - all other preferences (mouse-mover settings) are
 # kept, so this is NOT a factory reset.
 button:
+  # Plain reboot; nothing stored (WiFi, preferences) is touched.
+  - platform: restart
+    name: ${friendly_name} Restart Device
+    entity_category: config
+    icon: mdi:restart
+
   - platform: template
     name: ${friendly_name} WiFi Forget
     entity_category: config
@@ -77,3 +96,14 @@ sensor:
     id: wifi_rssi
     update_interval: ${wifi_rssi_update}
     entity_category: diagnostic
+
+  # Wi-Fi channel number. wifi_info has no channel text sensor, so read it
+  # straight off the WiFiComponent.
+  - platform: template
+    id: wifi_channel
+    name: ${friendly_name} WiFi Channel
+    icon: mdi:wifi
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    update_interval: ${wifi_rssi_update}
+    lambda: return wifi::global_wifi_component->get_wifi_channel();

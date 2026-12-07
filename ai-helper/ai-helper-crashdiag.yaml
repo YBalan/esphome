@@ -1,0 +1,144 @@
+# Crash/restart diagnostics for the AI Helper, same set as jkbms_v2. Included only by
+# ai-helper.yaml. Everything lands in Home Assistant, so a reset can be diagnosed without
+# a serial cable. See "Crash diagnostics" in README.md.
+
+esphome:
+  includes:
+    - panic_capture.h
+    - wdt_forensics.h
+  # Merged into the device's single on_boot automation; the priority comes from ai-helper.yaml.
+  on_boot:
+    then:
+      # Component the main loop was stuck in, plus the saved stacks of loopTask and the
+      # network tasks, if the last reset was a task watchdog.
+      - lambda: |-
+          wdt_forensics::load_previous();
+          wdt_forensics::refresh_tasks();
+          id(wdt_last_report).publish_state(wdt_forensics::last_report());
+          id(wdt_loop_trace).publish_state(wdt_forensics::loop_trace());
+          id(wdt_net_tasks).publish_state(wdt_forensics::task_traces(1, 3));
+      # Where the last panic happened (exception/abort/any watchdog): reason, crashed
+      # core, PC, backtrace addresses.
+      - lambda: |-
+          panic_capture::load_previous();
+          id(panic_last_report).publish_state(panic_capture::summary());
+          id(panic_last_backtrace).publish_state(panic_capture::backtrace());
+          if (panic_capture::summary() != "n/a") {
+            ESP_LOGW("panic_capture", "Previous panic: %s", panic_capture::summary().c_str());
+            ESP_LOGW("panic_capture", "Backtrace: %s", panic_capture::backtrace().c_str());
+          }
+
+esp32:
+  framework:
+    # Post-build hook: after every link the firmware ELF is copied to elf-archive/ as
+    # firmware-<date>-<id>.elf, <id> being the "elf=" value of "Last Panic". A panic can
+    # only be decoded with the ELF of the build that was running.
+    # Path is relative to .esphome/build/<device>/src (4 levels up = this folder).
+    components:
+      - name: elf_archive
+        path: ../../../../elf_archive
+
+logger:
+  # Feeds panic_capture::load_previous() (on_boot) with the crash handler's ERROR lines.
+  on_message:
+    level: ERROR
+    then:
+      - lambda: 'panic_capture::on_log(tag, message);'
+
+# The watchdog interrupt must not search the task lists, so resolve the handles here.
+interval:
+  - interval: 10s
+    then:
+      - lambda: 'wdt_forensics::refresh_tasks();'
+
+# Heap/stack/loop trends separate out-of-memory from stack overflow from a stalled loop.
+sensor:
+  - platform: debug
+    free:
+      name: ${friendly_name} Heap Free
+    block:
+      name: ${friendly_name} Heap Largest Block
+    min_free:
+      name: ${friendly_name} Heap Min Free          # lowest free heap since boot
+    fragmentation:
+      name: ${friendly_name} Heap Fragmentation
+    loop_time:
+      name: ${friendly_name} Loop Max Time          # longest main-loop iteration per interval
+
+  - platform: uptime
+    name: ${friendly_name} Uptime
+    entity_category: diagnostic
+
+  # Unused stack of the main loop task (< ~500 B points to a stack overflow). The lambda
+  # runs on that task, so it measures the right one.
+  - platform: template
+    name: ${friendly_name} Loop Stack Free
+    entity_category: diagnostic
+    unit_of_measurement: "B"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return (float) uxTaskGetStackHighWaterMark(nullptr);
+
+text_sensor:
+  # "<component> (uptime Ns)" after a task-watchdog reset, otherwise "n/a".
+  - platform: template
+    name: ${friendly_name} Last Watchdog
+    id: wdt_last_report
+    entity_category: diagnostic
+    icon: mdi:dog
+  # "elf=<id> stack: 0x..." = where loopTask was waiting, top frame first. Decode with
+  # tools/decode_panic.py.
+  - platform: template
+    name: ${friendly_name} Last Watchdog Backtrace
+    id: wdt_loop_trace
+    entity_category: diagnostic
+    icon: mdi:format-list-numbered
+  # Same for the lwIP, WiFi and web server tasks: "tiT: 0x... | wifi: 0x... | httpd: 0x...".
+  - platform: template
+    name: ${friendly_name} Last Watchdog Net Tasks
+    id: wdt_net_tasks
+    entity_category: diagnostic
+    icon: mdi:lan
+  # Reason (Fault/Abort/Task wdt/Interrupt wdt), crashed core, PC, fault address, ELF id.
+  - platform: template
+    name: ${friendly_name} Last Panic
+    id: panic_last_report
+    entity_category: diagnostic
+    icon: mdi:bug
+  - platform: template
+    name: ${friendly_name} Last Panic Backtrace
+    id: panic_last_backtrace
+    entity_category: diagnostic
+    icon: mdi:format-list-numbered
+
+# One-off checks that the capture works. Each crashes and reboots the device on purpose.
+# disabled_by_default only hides them in Home Assistant: the device's own web page and
+# REST API (web_server) can still press them.
+button:
+  - platform: template
+    name: ${friendly_name} Test Panic (abort)
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: mdi:bug-outline
+    on_press:
+      - lambda: "abort();"
+
+  - platform: template
+    name: ${friendly_name} Test Panic (fault)
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: mdi:bug-outline
+    on_press:
+      - lambda: "*(volatile int *) 0 = 1;"
+
+  # Blocks the main loop for 40 s; the task watchdog fires after 30 s. After the reset
+  # "Last Watchdog Backtrace" must show vTaskDelay / delay on a chain from this button.
+  - platform: template
+    name: ${friendly_name} Test Watchdog (block loop)
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: mdi:bug-outline
+    on_press:
+      - lambda: |-
+          wdt_forensics::refresh_tasks();
+          esphome::delay(40000);
