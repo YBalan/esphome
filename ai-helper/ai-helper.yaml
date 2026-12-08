@@ -39,9 +39,10 @@ esp32:
       # Free" and "Heap Min Free" in HA history before changing it.
       loop_task_stack_size: 12288
     sdkconfig_options:
-      # Baseline task-watchdog window (default 5s). http_request temporarily
-      # raises this to its watchdog_timeout during a request; this covers the
-      # rest of the main loop (LCD, servo cycles) against transient stalls.
+      # Baseline task-watchdog window (default 5s): covers the main loop (LCD,
+      # servo cycles) against transient stalls. During a request http_request
+      # replaces it with its watchdog_timeout (ai-helper-common.yaml), which can
+      # shorten it, so raise both together.
       CONFIG_ESP_TASK_WDT_TIMEOUT_S: "30"
 
 packages:
