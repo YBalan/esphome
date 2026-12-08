@@ -29,16 +29,17 @@ Event mapping in `ai-helper.json` (PascalCase event names — Copilot then sends
 | `UserPromptSubmit`, `PostToolUse` | `reasoning` | `Reasoning` |
 | `Notification` (matcher `permission_prompt`) | `allow_action` | `Allow Action` |
 | `Notification` (matcher `elicitation_dialog`) | `need_user_action` | `Need User Action` |
-| `Stop` | `classify-stop` | `Done` in practice (see below) |
+| `Stop` | `classify-stop` | `Done`, or `Reasoning` while a background shell runs (see below) |
 
 Differences from the Claude wiring, on purpose:
 
 - **No `PreToolUse` hook.** Copilot command `preToolUse` hooks are *fail-closed*: a crash or non-zero exit
   denies the tool call. A status light must never be able to block a tool, and Copilot already reports
   `ask_user` through the `elicitation_dialog` notification, which sets `Need User Action` anyway.
-- **`Stop` lands on `Done`.** Copilot's `Stop` payload has no `last_assistant_message` (only
-  `transcript_path`), so `classify-stop` finds no text and falls back to `done`. The mode is kept so the
-  classification starts working by itself if Copilot ever adds the field.
+- **`Stop` lands on `Done` or stays on `Reasoning`.** Copilot's `Stop` payload has no `last_assistant_message`,
+  so the question keywords never match and the result is `done`. It does have `transcript_path`, which the script
+  reads to find shells that are still running (tests, builds): then it stays on `Reasoning`. See
+  [`../claude-hooks/README.md`](../claude-hooks/README.md) for the rules and limits.
 - **`matcher` is honored natively** (regex on `notification_type`), unlike the old Claude-settings
   compatibility path that ignored it. The `-PayloadFilter` re-check in the script stays as belt and braces.
 - **No usage sync** (see above).
