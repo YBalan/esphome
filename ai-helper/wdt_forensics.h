@@ -8,6 +8,8 @@
 #include <esp_memory_utils.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
+#include <esp_timer.h>
+#include <esp_private/system_internal.h>
 #include <esp_private/freertos_debug.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -29,6 +31,16 @@
 // text sensors. Decode the addresses with decode_panic.py (loop_trace() starts with
 // the elf= id so the right ELF is picked from elf-archive/).
 //
+// The interrupt is not a given: IDF's second watchdog stage resets the chip when the interrupt
+// is not serviced, and that reset is reported as "task watchdog" too, with no record and
+// no panic. So a second source does not depend on the interrupt: sampler_cb() runs every
+// second in the esp_timer task and, once the main loop has not run for STALL_MS, keeps the
+// same record (component, loopTask and network stacks) in a separate RTC slot. The loop
+// clears that slot every time it runs (loop_beat()), so only a loop that never came back
+// leaves one. When there is no record at all, the last time the loop and the esp_timer
+// task ran is kept (Beat): about equal means the whole system stopped at once (power,
+// flash, CPU), far apart means only the loop was stuck for less than STALL_MS.
+//
 // Limits: covers the *task* watchdog only (not the interrupt watchdog). ESPHome
 // never clears its "current component", so if the loop was starved rather than
 // blocked, the component shown is just the last one it started. The saved stack is
@@ -43,7 +55,9 @@
 // including it from a second translation unit would be a duplicate definition.
 namespace wdt_forensics {
 
-constexpr uint32_t RECORD_MAGIC = 0x57444733;  // "WDG3"
+constexpr uint32_t RECORD_MAGIC = 0x57444734;  // "WDG4"
+constexpr uint32_t BEAT_MAGIC = 0x42454154;    // "BEAT"
+constexpr uint32_t STALL_MS = 10000;           // the sampler records a main loop that has been silent this long
 constexpr size_t N_TASKS = 4;                  // loopTask + the network tasks
 constexpr size_t LOOP_FRAMES = 16;             // loopTask: the stack that shows where it waits
 constexpr size_t OTHER_FRAMES = 6;             // other tasks: wait primitive and who called it
@@ -67,15 +81,30 @@ struct Trace {
   uint32_t pc[LOOP_FRAMES];
 };
 
+enum : uint8_t {
+  SOURCE_ISR = 0,      // written by the task watchdog interrupt, just before the panic
+  SOURCE_SAMPLER = 1,  // written by sampler_cb() while the main loop was stalled
+};
+
 struct Record {
   uint32_t magic;
   uint32_t uptime_s;
+  uint32_t stalled_ms;  // SOURCE_SAMPLER: how long the main loop had not run
+  uint8_t source;       // SOURCE_*
   char component[32];
   Trace task[N_TASKS];
 };
 
+struct Beat {
+  uint32_t magic;
+  uint32_t sys_ms;   // last run of the esp_timer task: the system was alive
+  uint32_t loop_ms;  // last run of the main loop
+};
+
 // Not initialised at boot: keeps its contents across software/watchdog resets.
-static RTC_NOINIT_ATTR Record record;
+static RTC_NOINIT_ATTR Record record;  // from the watchdog interrupt
+static RTC_NOINIT_ATTR Record stall;   // from the sampler; a separate slot so the two never mix
+static RTC_NOINIT_ATTR Beat beat;
 
 // Task handles, looked up from task context: the watchdog interrupt must not search the
 // task lists. nullptr while a task does not exist.
@@ -134,14 +163,84 @@ inline void capture_task(Trace &t, TaskHandle_t handle, size_t max_frames) {
   }
 }
 
+// Fills a record: the component the main loop is in and the saved stacks. Used from the
+// watchdog interrupt and from the sampler, so it must stay free of logging, heap and locks.
+inline void fill(Record &r, uint8_t source, uint32_t uptime_s, uint32_t stalled_ms) {
+  r.magic = 0;  // invalid until fully written
+  r.source = source;
+  r.uptime_s = uptime_s;
+  r.stalled_ms = stalled_ms;
+  esphome::Component *component = esphome::App.get_current_component();
+  const char *name = component != nullptr ? LOG_STR_ARG(component->get_component_log_str()) : "none";
+  size_t i = 0;
+  for (; i < sizeof(r.component) - 1 && name[i] != '\0'; i++) {
+    r.component[i] = name[i];
+  }
+  r.component[i] = '\0';
+  for (size_t n = 0; n < N_TASKS; n++) {
+    capture_task(r.task[n], handles[n], n == 0 ? LOOP_FRAMES : OTHER_FRAMES);
+  }
+  r.magic = RECORD_MAGIC;
+}
+
+inline uint32_t now_ms() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
+
+// esp_timer task, once a second. Task context, so it keeps running when the watchdog
+// interrupt does not, and may read the other tasks' control blocks.
+inline void sampler_cb(void *) {
+  const uint32_t now = now_ms();
+  beat.sys_ms = now;
+  const uint32_t stalled = now - beat.loop_ms;
+  if (stalled >= STALL_MS) {
+    fill(stall, SOURCE_SAMPLER, now / 1000, stalled);
+  }
+}
+
+// Main loop, once a second (interval in ai-helper-crashdiag.yaml). If the loop is running, a
+// stall the sampler saw has ended: it was not a crash, so its record goes.
+inline void loop_beat() {
+  beat.loop_ms = now_ms();
+  stall.magic = 0;
+}
+
+// Call once from on_boot, after load_previous().
+inline void start_sampler() {
+  static esp_timer_handle_t timer = nullptr;
+  if (timer != nullptr) {
+    return;
+  }
+  beat.sys_ms = beat.loop_ms = now_ms();
+  beat.magic = BEAT_MAGIC;
+  esp_timer_create_args_t args = {};
+  args.callback = sampler_cb;
+  args.name = "wdt_sample";
+  args.dispatch_method = ESP_TIMER_TASK;
+  if (esp_timer_create(&args, &timer) == ESP_OK) {
+    esp_timer_start_periodic(timer, 1000000);
+  }
+}
+
+// Test helper (the "Test Watchdog (sampler only)" button): restarts so that the next boot
+// reads it as a task-watchdog reset although the watchdog interrupt never ran, which is
+// the case the sampler exists for and cannot be provoked on purpose.
+inline void restart_as_watchdog() {
+  esp_reset_reason_set_hint(ESP_RST_TASK_WDT);
+  esp_restart();
+}
+
 // The previous boot's record, copied out so the RTC record can be consumed.
 inline Record prev;
+inline Beat prev_beat;
 inline bool prev_was_wdt = false;
 
-// Call once from on_boot: copies the record and consumes it so it is reported once.
+// Call once from on_boot: copies the record and consumes it so it is reported once. The
+// interrupt's record wins: it is the one taken at the moment of the watchdog.
 inline void load_previous() {
-  prev = record;
+  prev = (record.magic == RECORD_MAGIC || stall.magic != RECORD_MAGIC) ? record : stall;
+  prev_beat = beat;
   record.magic = 0;
+  stall.magic = 0;
+  beat.magic = 0;
   prev.component[sizeof(prev.component) - 1] = '\0';
   prev_was_wdt = esp_reset_reason() == ESP_RST_TASK_WDT;
 }
@@ -182,13 +281,31 @@ inline void clamp(std::string &s) {
   }
 }
 
-// "<component> (uptime Ns)" after a task-watchdog reset.
+// After a task-watchdog reset, one of:
+//   "<component> (uptime Ns)"                          the watchdog interrupt ran
+//   "<component> (stalled Ns at uptime Ms, no watchdog interrupt)"
+//                                                      only the sampler saw it: the interrupt never ran
+//   "unknown (no record; loop ran until uptime Ns, system until uptime Ms)"
+//                                                      neither: the loop was not stalled for STALL_MS
+//                                                      before the system stopped (about equal = all at once)
 inline std::string last_report() {
-  if (const char *none = unavailable()) {
-    return none;
+  if (!prev_was_wdt) {
+    return "n/a";
   }
-  char buf[64];
-  snprintf(buf, sizeof(buf), "%s (uptime %us)", prev.component, (unsigned) prev.uptime_s);
+  char buf[128];
+  if (prev.magic == RECORD_MAGIC) {
+    if (prev.source == SOURCE_SAMPLER) {
+      snprintf(buf, sizeof(buf), "%s (stalled %us at uptime %us, no watchdog interrupt)", prev.component,
+               (unsigned) (prev.stalled_ms / 1000), (unsigned) prev.uptime_s);
+    } else {
+      snprintf(buf, sizeof(buf), "%s (uptime %us)", prev.component, (unsigned) prev.uptime_s);
+    }
+  } else if (prev_beat.magic == BEAT_MAGIC) {
+    snprintf(buf, sizeof(buf), "unknown (no record; loop ran until uptime %us, system until uptime %us)",
+             (unsigned) (prev_beat.loop_ms / 1000), (unsigned) (prev_beat.sys_ms / 1000));
+  } else {
+    return "unknown (no record)";
+  }
   return std::string(buf);
 }
 
@@ -239,20 +356,6 @@ inline std::string task_traces(size_t first, size_t last) {
 
 // Runs in interrupt context: no logging, heap allocation or locks here.
 extern "C" void esp_task_wdt_isr_user_handler(void) {
-  esphome::Component *component = esphome::App.get_current_component();
-  const char *name = component != nullptr ? LOG_STR_ARG(component->get_component_log_str()) : "none";
-  wdt_forensics::Record &r = wdt_forensics::record;
-  r.magic = 0;  // invalid until fully written
-  size_t i = 0;
-  for (; i < sizeof(r.component) - 1 && name[i] != '\0'; i++) {
-    r.component[i] = name[i];
-  }
-  r.component[i] = '\0';
-  r.uptime_s = esphome::millis() / 1000;
-  for (size_t n = 0; n < wdt_forensics::N_TASKS; n++) {
-    wdt_forensics::capture_task(r.task[n], wdt_forensics::handles[n],
-                            n == 0 ? wdt_forensics::LOOP_FRAMES : wdt_forensics::OTHER_FRAMES);
-  }
-  r.magic = wdt_forensics::RECORD_MAGIC;
+  wdt_forensics::fill(wdt_forensics::record, wdt_forensics::SOURCE_ISR, esphome::millis() / 1000, 0);
 }
 #endif  // USE_ESP32

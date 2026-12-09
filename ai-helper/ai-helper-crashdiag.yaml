@@ -17,6 +17,8 @@ esphome:
           id(wdt_last_report).publish_state(wdt_forensics::last_report());
           id(wdt_loop_trace).publish_state(wdt_forensics::loop_trace());
           id(wdt_net_tasks).publish_state(wdt_forensics::task_traces(1, 3));
+          // After the records are read: a sampler that does not need the watchdog interrupt.
+          wdt_forensics::start_sampler();
       # Where the last panic happened (exception/abort/any watchdog): reason, crashed
       # core, PC, backtrace addresses.
       - lambda: |-
@@ -45,11 +47,16 @@ logger:
     then:
       - lambda: 'panic_capture::on_log(tag, message);'
 
-# The watchdog interrupt must not search the task lists, so resolve the handles here.
 interval:
+  # The watchdog interrupt must not search the task lists, so resolve the handles here.
   - interval: 10s
     then:
       - lambda: 'wdt_forensics::refresh_tasks();'
+  # Proof that the main loop is running: the sampler records a loop that stops doing this
+  # (see wdt_forensics.h), including when the watchdog interrupt never fires.
+  - interval: 1s
+    then:
+      - lambda: 'wdt_forensics::loop_beat();'
 
 # Heap/stack/loop trends separate out-of-memory from stack overflow from a stalled loop.
 sensor:
@@ -80,7 +87,9 @@ sensor:
     lambda: return (float) uxTaskGetStackHighWaterMark(nullptr);
 
 text_sensor:
-  # "<component> (uptime Ns)" after a task-watchdog reset, otherwise "n/a".
+  # After a task-watchdog reset "<component> (uptime Ns)", or "... no watchdog interrupt"
+  # / "unknown (no record; loop ran until ..., system until ...)" when the interrupt never
+  # ran (see wdt_forensics.h). Otherwise "n/a".
   - platform: template
     name: ${friendly_name} Last Watchdog
     id: wdt_last_report
@@ -142,3 +151,19 @@ button:
       - lambda: |-
           wdt_forensics::refresh_tasks();
           esphome::delay(40000);
+
+  # Checks the sampler, which only matters when the watchdog interrupt does not run (that
+  # cannot be provoked on purpose). Blocks the main loop for 15 s, past the sampler's 10 s
+  # and short of the 30 s watchdog, then restarts as if it were a task-watchdog reset. After
+  # the reset "Last Watchdog" must read "<component> (stalled 15s at uptime Ns, no watchdog
+  # interrupt)" and "Last Watchdog Backtrace" must show vTaskDelay / delay from this button.
+  - platform: template
+    name: ${friendly_name} Test Watchdog (sampler only)
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: mdi:bug-outline
+    on_press:
+      - lambda: |-
+          wdt_forensics::refresh_tasks();
+          esphome::delay(15000);
+          wdt_forensics::restart_as_watchdog();

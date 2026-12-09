@@ -221,7 +221,11 @@ The combined `ai-helper.yaml` build reports why it reset through Home Assistant,
 
 - `Reset Reason`: why the last reset happened (`exception/panic`, `task watchdog`, ...).
 - `Heap *`, `Loop Stack Free`, `Loop Max Time`, `Uptime`: put them in one history graph to tell leaks, stack overflow and loop stalls apart.
-- `Last Watchdog`: the ESPHome component the main loop was in when the task watchdog fired.
+- `Last Watchdog`: the ESPHome component the main loop was in when the task watchdog fired. A `task watchdog` reset is not always a normal one: if the watchdog interrupt itself never ran, IDF's second stage resets the chip and nothing is written. The text then says which case it was:
+  - `<component> (uptime Ns)`: the usual case, taken by the watchdog interrupt.
+  - `<component> (stalled Ns at uptime Ms, no watchdog interrupt)`: the interrupt never ran, but a once-a-second sampler had seen the main loop silent for 10 s or more. The component and the two backtrace sensors come from the sampler.
+  - `unknown (no record; loop ran until uptime Ns, system until uptime Ms)`: no stall was seen. About equal numbers mean everything stopped at once (power, flash or CPU), not a blocked loop. Look at the supply and the cable first.
+  - `unknown (no record)`: the previous firmware had no sampler.
 - `Last Watchdog Backtrace` / `Last Watchdog Net Tasks`: the saved call stack of `loopTask`, and of the lwIP (`tiT`), `wifi` and web server (`httpd`) tasks.
 - `Last Panic` / `Last Panic Backtrace`: reason, crashed core, PC, fault address, the id of the running ELF and the call stack.
 
@@ -231,7 +235,7 @@ Every build copies its ELF to `elf-archive/` (git-ignored, newest 20 kept). To d
 python tools\decode_panic.py "<Last Panic text> <Last Panic Backtrace text>"
 ```
 
-To check the capture, press one of the `Test Panic` / `Test Watchdog` buttons (disabled by default in Home Assistant, but also reachable from the device's web page). The device crashes, reboots and fills in the matching sensors.
+To check the capture, press one of the `Test Panic` / `Test Watchdog` buttons (disabled by default in Home Assistant, but also reachable from the device's web page). The device crashes, reboots and fills in the matching sensors. `Test Watchdog (block loop)` goes through the watchdog interrupt; `Test Watchdog (sampler only)` blocks the loop for 15 s and restarts as a watchdog reset without the interrupt, so `Last Watchdog` must say `stalled 15s ... no watchdog interrupt` and the backtrace must show `delay` from that button.
 
 If no Home Assistant (API client) connects for 5 minutes the device reboots. To run it without Home Assistant, set `api: reboot_timeout: 0s` in [`ai-helper-common.yaml`](ai-helper-common.yaml).
 
