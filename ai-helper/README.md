@@ -34,7 +34,8 @@ Common electronics for both modules:
 | [`ai-helper.yaml`](ai-helper.yaml) | Combined build — both modules on one ESP32 (`ai-helper` device) |
 | [`semaphore-device.yaml`](semaphore-device.yaml) | Standalone semaphore-only build (`ai-semaphore` device) |
 | [`mouse-mover-device.yaml`](mouse-mover-device.yaml) | Standalone mouse-mover-only build (`mouse-mover` device) |
-| [`ai-helper-common.yaml`](ai-helper-common.yaml) | Shared package: logger, OTA, time, WiFi/AP, captive portal, web server, `http_request`, WiFi RSSI sensor |
+| [`ai-helper-common.yaml`](ai-helper-common.yaml) | Shared package: logger, OTA, API, time, WiFi/AP, captive portal, web server, `http_request`, Restart / WiFi Forget buttons, Reset Reason and WiFi name/RSSI/channel sensors |
+| [`ai-helper-crashdiag.yaml`](ai-helper-crashdiag.yaml) | Crash diagnostics for the combined build, with `panic_capture.h`, `wdt_forensics.h`, `elf_archive/` and `tools/decode_panic.py` — see [Crash diagnostics](#crash-diagnostics) |
 | [`ai-helper-defaults.yaml`](ai-helper-defaults.yaml) | Shared substitutions: brightness/buzzer ranges, color and LED-assignment option lists |
 | [`ai-helper-semaphore.yaml`](ai-helper-semaphore.yaml) / [`.h`](ai-helper-semaphore.h) | Semaphore module: status LED, buzzer, per-status color/brightness/buzzer config, webhook buttons |
 | [`ai-helper-mouse-mover.yaml`](ai-helper-mouse-mover.yaml) / [`.h`](ai-helper-mouse-mover.h) | Mouse mover module: servo sweep, LCD menu, random.org-seeded randomization |
@@ -211,6 +212,32 @@ esphome config ai-helper.yaml
 wifi_ssid: "Your_SSID"
 wifi_password: "Your_WiFi_Password"
 ```
+
+---
+
+## Crash diagnostics
+
+The combined `ai-helper.yaml` build reports why it reset through Home Assistant, so no serial cable is needed. The standalone builds do not include this.
+
+- `Reset Reason`: why the last reset happened (`exception/panic`, `task watchdog`, ...).
+- `Heap *`, `Loop Stack Free`, `Loop Max Time`, `Uptime`: put them in one history graph to tell leaks, stack overflow and loop stalls apart.
+- `Last Watchdog`: the ESPHome component the main loop was in when the task watchdog fired. A `task watchdog` reset is not always a normal one: if the watchdog interrupt itself never ran, IDF's second stage resets the chip and nothing is written. The text then says which case it was:
+  - `<component> (uptime Ns)`: the usual case, taken by the watchdog interrupt.
+  - `<component> (stalled Ns at uptime Ms, no watchdog interrupt)`: the interrupt never ran, but a once-a-second sampler had seen the main loop silent for 10 s or more. The component and the two backtrace sensors come from the sampler.
+  - `unknown (no record; loop ran until uptime Ns, system until uptime Ms)`: no stall was seen. About equal numbers mean everything stopped at once (power, flash or CPU), not a blocked loop. Look at the supply and the cable first.
+  - `unknown (no record)`: the previous firmware had no sampler.
+- `Last Watchdog Backtrace` / `Last Watchdog Net Tasks`: the saved call stack of `loopTask`, and of the lwIP (`tiT`), `wifi` and web server (`httpd`) tasks.
+- `Last Panic` / `Last Panic Backtrace`: reason, crashed core, PC, fault address, the id of the running ELF and the call stack.
+
+Every build copies its ELF to `elf-archive/` (git-ignored, newest 20 kept). To decode a crash, run this from the `ai-helper` folder with the text of the sensors; the matching ELF is picked by its `elf=` id:
+
+```cmd
+python tools\decode_panic.py "<Last Panic text> <Last Panic Backtrace text>"
+```
+
+To check the capture, press one of the `Test Panic` / `Test Watchdog` buttons (disabled by default in Home Assistant, but also reachable from the device's web page). The device crashes, reboots and fills in the matching sensors. `Test Watchdog (block loop)` goes through the watchdog interrupt; `Test Watchdog (sampler only)` blocks the loop for 15 s and restarts as a watchdog reset without the interrupt, so `Last Watchdog` must say `stalled 15s ... no watchdog interrupt` and the backtrace must show `delay` from that button.
+
+If no Home Assistant (API client) connects for 5 minutes the device reboots. To run it without Home Assistant, set `api: reboot_timeout: 0s` in [`ai-helper-common.yaml`](ai-helper-common.yaml).
 
 ---
 

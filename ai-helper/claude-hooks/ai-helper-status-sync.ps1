@@ -134,6 +134,102 @@ function Get-LastParagraph([string]$text) {
   return [string]$paragraphs[$paragraphs.Count - 1]
 }
 
+function Get-MessageStatus($payload) {
+  $text = (Get-LastParagraph (Get-TextFromPayload $payload)).ToLowerInvariant()
+  if ([string]::IsNullOrWhiteSpace($text)) {
+    return "done"
+  }
+
+  $allowPattern = "\b(allow|approve|permission|confirm|should i|may i|can i proceed|do you want me to|want me to proceed)\b"
+  if ($text -match $allowPattern) {
+    return "allow_action"
+  }
+
+  $needActionPattern = "\b(need you to|you need to|please (run|check|flash|verify|provide|send|look|test|press|click|type|confirm)|manual step|required from you|waiting for you|enter |turn on|connect the device)\b"
+  if ($text -match $needActionPattern) {
+    return "need_user_action"
+  }
+
+  return "done"
+}
+
+# A command that never ends by itself (a log tail, a server) is nothing the agent waits for; counting it
+# would hold the light on Reasoning for the rest of the session. "timeout 60 esphome logs ..." does end.
+function Test-Awaited([string]$command) {
+  $endless = "\besphome\b.*\s(logs|dashboard)(\s|$)|\btail\s+(-\S+\s+)*-f\b|\b(npm|pnpm|yarn)\s+(run\s+)?(dev|start|serve|watch)\b|\bhttp\.server\b"
+  return ($command -match "\btimeout\s+\d") -or ($command -notmatch $endless)
+}
+
+# Copilot's Stop payload does not list background work, but its transcript (events.jsonl) records it.
+# Returns the command lines of the shells that are still running. The format is not documented (taken from
+# the files in ~/.copilot/session-state), so anything unrecognised counts as not running.
+function Get-CopilotRunningShells([string]$path) {
+  $running = @{}   # shellId -> command line
+  $commands = @{}  # toolCallId -> command line of a shell call that is not detached
+  # Parsing every line is too slow for a long session, so only lines that can matter are parsed.
+  $relevant = '"toolName":\s*"(stop_)?(powershell|bash)"|started in background|is still running|with exit code|shell(_detached)?_completed|"type":\s*"session\.(start|resume|shutdown)"'
+
+  # Copilot is still writing the file.
+  $stream = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+  $reader = New-Object IO.StreamReader($stream)
+  try {
+    while ($null -ne ($line = $reader.ReadLine())) {
+      if ($line -notmatch $relevant) { continue }
+      try { $event = $line | ConvertFrom-Json } catch { continue }
+      $data = $event.data
+
+      switch ($event.type) {
+        "tool.execution_start" {
+          if ($data.toolName -in @("powershell", "bash") -and -not $data.arguments.detach) {
+            $commands[[string]$data.toolCallId] = [string]$data.arguments.command
+          } elseif ($data.toolName -in @("stop_powershell", "stop_bash")) {
+            $running.Remove([string]$data.arguments.shellId)
+          }
+        }
+        "tool.execution_complete" {
+          $lastLine = (([string]$data.result.content).TrimEnd() -split "\n")[-1].Trim()
+          if ($lastLine -match '^<command (started in background with shellId: (?<id>[^>]+)>|with shellId: (?<id>\S+) is still running)') {
+            $callId = [string]$data.toolCallId
+            if ($commands.ContainsKey($callId)) { $running[$Matches.id] = $commands[$callId] }
+          } elseif ($lastLine -match '^<(shellId: (?<id>.+?) completed|command with id: (?<id>.+?) exited) with exit code') {
+            $running.Remove($Matches.id)
+          }
+        }
+        "system.notification" {
+          if ($data.kind.type -in @("shell_completed", "shell_detached_completed")) {
+            $running.Remove([string]$data.kind.shellId)
+          }
+        }
+        # Shells do not survive the Copilot process.
+        { $_ -in @("session.start", "session.resume", "session.shutdown") } { $running.Clear() }
+      }
+    }
+  } finally {
+    $reader.Dispose()
+  }
+
+  return @($running.Values)
+}
+
+# Background work that will wake the agent again: its turn has ended, the task has not.
+function Get-AwaitedWork($payload) {
+  if ($null -eq $payload) {
+    return
+  }
+
+  if ($payload.PSObject.Properties["background_tasks"]) {
+    # Claude Code lists it. Subagents and the like have no command line, so they always count.
+    return @($payload.background_tasks | Where-Object {
+        $_ -and $_.status -notin @("completed", "failed", "killed") -and (Test-Awaited ([string]$_.command))
+      })
+  }
+
+  $transcript = Get-PayloadValue -payload $payload -names @("transcript_path", "transcriptPath")
+  if ($transcript -and (Split-Path -Leaf $transcript) -eq "events.jsonl" -and (Test-Path -LiteralPath $transcript)) {
+    return @(Get-CopilotRunningShells $transcript | Where-Object { Test-Awaited $_ })
+  }
+}
+
 function Resolve-Status($mode, $payload) {
   switch ($mode) {
     "reasoning" { return "reasoning" }
@@ -142,22 +238,20 @@ function Resolve-Status($mode, $payload) {
     "done" { return "done" }
     "idle" { return "idle" }
     "classify-stop" {
-      $text = (Get-LastParagraph (Get-TextFromPayload $payload)).ToLowerInvariant()
-      if ([string]::IsNullOrWhiteSpace($text)) {
-        return "done"
+      $status = Get-MessageStatus $payload
+      # A question to the user wins over background work: the user has to act either way.
+      if ($status -eq "done") {
+        try {
+          $script:AwaitedCount = @(Get-AwaitedWork $payload).Count
+        } catch {
+          Write-HookLog "background check failed: $($_.Exception.Message)"
+        }
+        if ($script:AwaitedCount -gt 0) {
+          return "reasoning"
+        }
       }
 
-      $allowPattern = "\b(allow|approve|permission|confirm|should i|may i|can i proceed|do you want me to|want me to proceed)\b"
-      if ($text -match $allowPattern) {
-        return "allow_action"
-      }
-
-      $needActionPattern = "\b(need you to|you need to|please (run|check|flash|verify|provide|send|look|test|press|click|type|confirm)|manual step|required from you|waiting for you|enter |turn on|connect the device)\b"
-      if ($text -match $needActionPattern) {
-        return "need_user_action"
-      }
-
-      return "done"
+      return $status
     }
   }
 
@@ -211,7 +305,8 @@ try {
 
   $status = Resolve-Status -mode $Mode -payload $payload
   $result = if ($DryRun) { "dry-run" } else { Invoke-StatusWebhook -status $status }
-  Write-HookLog "mode=$Mode filter=$PayloadFilter status=$status result=$result"
+  $awaiting = if ($script:AwaitedCount) { " awaiting=$($script:AwaitedCount)" } else { "" }
+  Write-HookLog "mode=$Mode filter=$PayloadFilter status=$status result=$result$awaiting"
 } catch {
   Write-HookLog "mode=$Mode filter=$PayloadFilter error=$($_.Exception.Message)"
 }

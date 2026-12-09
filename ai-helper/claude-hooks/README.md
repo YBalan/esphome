@@ -62,6 +62,22 @@ words earlier on, or quotes them, is `done`. Before this rule a message that des
 ("Should I proceed?" in a test table, the word "permission") lit the red LED and sounded the buzzer.
 The trade-off: a question that is followed by a closing paragraph without any keyword is read as `done`.
 
+**`Stop` is not always the end of the task.** When tests or a build run in the background, the agent ends its
+turn, waits, and is woken again when they finish. So a `done` result becomes `reasoning` while such work is still
+running (`Get-AwaitedWork`; the log line ends with `awaiting=<count>`). A question to the user still wins. The
+next `Stop`, with nothing left running, sends `done`.
+
+- Claude Code lists the work in the `Stop` payload (`background_tasks`: shells, subagents, monitors, ...).
+- Copilot does not, so the script reads it from the transcript (`transcript_path`, `events.jsonl`: shells
+  started or "still running" and not yet completed). That format is not documented; if it changes, the light
+  goes back to `Done` too early. Copilot background **subagents** are not covered.
+- Commands that never end are not waited for (`Test-Awaited`: `esphome logs`/`dashboard`, `tail -f`,
+  `npm run dev` and the like, `http.server`), unless wrapped in `timeout <n>`. Any other never-ending background
+  command keeps the light on `Reasoning` until it is stopped; add it to that pattern.
+- Scheduled wake-ups (`session_crons`) do not count: nothing is running between them.
+- If you stop a background task yourself and the agent is not woken, the light stays on `Reasoning` until the
+  next prompt.
+
 An ignored hook writes one log line (`mode`, `filter`, `payloadLength`, `tool`, `notification`,
 `result=ignored`) and leaves the webhook and the state file alone. `-DryRun` resolves the status and logs
 `result=dry-run` without calling the device; use it, with `-PayloadJson` or a piped payload, to test a hook.
