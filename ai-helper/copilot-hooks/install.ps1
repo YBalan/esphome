@@ -6,7 +6,7 @@ Installs the AI Helper GitHub Copilot hooks at USER level (Copilot CLI + the Cop
 
 What it does:
   1. copies ai-helper.json to <CopilotDir>\hooks\ai-helper.json (Copilot loads every *.json in that directory)
-  2. copies ai-helper-status-sync.ps1 from ..\claude-hooks\ (the one shared script) and this folder's README
+  2. copies ai-helper-status-sync.ps1 and ai-helper-usb.ps1 from ..\claude-hooks\ (the shared scripts) and this folder's README
      to <CopilotDir>\hooks\ai-helper\ (a subdirectory; only top-level *.json files are read as hook configs)
   3. whatever it changes is first copied to <CopilotDir>\backups\ai-helper-install-<time>\
 <CopilotDir> is $env:COPILOT_HOME when set, otherwise ~\.copilot (where Copilot looks for user-level hooks).
@@ -37,7 +37,8 @@ if ($parsed.version -ne 1 -or -not $parsed.hooks) { throw 'ai-helper.json must h
 $map = @(
   @{ from = $definition;                                           to = (Join-Path $hooksDir 'ai-helper.json');             rel = 'hooks\ai-helper.json' },
   @{ from = (Join-Path $claudeHooks 'ai-helper-status-sync.ps1');  to = (Join-Path $scriptDir 'ai-helper-status-sync.ps1'); rel = 'hooks\ai-helper\ai-helper-status-sync.ps1' },
-  @{ from = (Join-Path $src 'README.md');                          to = (Join-Path $scriptDir 'README.md');                 rel = 'hooks\ai-helper\README.md' }
+  @{ from = (Join-Path $claudeHooks 'ai-helper-usb.ps1');          to = (Join-Path $scriptDir 'ai-helper-usb.ps1');         rel = 'hooks\ai-helper\ai-helper-usb.ps1' },
+  @{ from = (Join-Path $src 'README.md');                         to = (Join-Path $scriptDir 'README.md');                 rel = 'hooks\ai-helper\README.md' }
 )
 
 $changes = @()

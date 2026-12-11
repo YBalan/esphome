@@ -98,14 +98,30 @@ function Get-Utilization {
   try { return [double]$raw } catch { return $null }
 }
 
+# The USB transport (ESP32-C3 semaphore on a COM port, ai-helper-usb.ps1) is shared with the status script and is
+# optional: without the file everything below runs as before, over the HTTP REST API only.
+$usbHelper = Join-Path $PSScriptRoot "ai-helper-usb.ps1"
+if (Test-Path -LiteralPath $usbHelper) {
+  . $usbHelper
+} else {
+  function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http) {
+    $ok = $false
+    try { $ok = [bool](& $Http) } catch {}
+    return @{ sent = $ok; via = $(if ($ok) { "http" } else { "" }); why = "" }
+  }
+}
+
+# Returns $true when the device took the value.
 function Invoke-DeviceSet($entityKind, $entityName, $value) {
   $encodedName = [uri]::EscapeDataString($entityName)
   $encodedValue = [uri]::EscapeDataString([string]$value)
   $uri = "http://{0}/{1}/{2}/set?value={3}" -f $DeviceIp, $entityKind, $encodedName, $encodedValue
   try {
     Invoke-WebRequest -Uri $uri -Method Post -Body "" -TimeoutSec 5 -UseBasicParsing | Out-Null
+    return $true
   } catch {
     # Usage sync must never block the agent.
+    return $false
   }
 }
 
@@ -126,21 +142,27 @@ function Set-UsageSource {
   # misleading "too long to save" warning on any no-op save, so skipping the
   # rewrite keeps the log clean while still allowing the value to survive reboots.
   $current = Get-DeviceValue "text" $SourceEntityName
-  if ($current -eq $Source) { return }
-  Invoke-DeviceSet "text" $SourceEntityName $Source
+  if ($current -eq $Source) { return $true }
+  return (Invoke-DeviceSet "text" $SourceEntityName $Source)
 }
 
 function Send-Usage([int]$percent) {
   if ($percent -lt 0) { $percent = 0 }
   if ($percent -gt 100) { $percent = 100 }
   # Percentage first, then tag which tool set it - only after a value we trust.
-  Invoke-DeviceSet "number" $EntityName $percent
-  Set-UsageSource
+  # USB first, the REST API when the USB device is missing or busy (the firmware skips a no-op source write itself).
+  # No GetNewClosure(): it would hide this script's own functions from the block. $percent is found through the
+  # caller chain (Send-Usage -> Invoke-AiHelperSend -> block).
+  $http = {
+    $ok = Invoke-DeviceSet "number" $EntityName $percent
+    return ($ok -and (Set-UsageSource))
+  }
+  [void](Invoke-AiHelperSend -UsbLines @("usage $percent", "source $Source") -Http $http)
 }
 
 # Source-only: tag the active tool at the start of reasoning, no API ping.
 if ($Mode -eq "source") {
-  Set-UsageSource
+  [void](Invoke-AiHelperSend -UsbLines @("source $Source") -Http { Set-UsageSource })
   return
 }
 

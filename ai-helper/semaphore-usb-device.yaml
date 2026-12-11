@@ -1,0 +1,118 @@
+# AI Helper semaphore on an ESP32-C3 that is plugged into the PC with a USB cable.
+# The agent hooks drive it over the USB serial port (COM port) and fall back to the WiFi webhook when the
+# port is missing or busy. WiFi stays on for Home Assistant, the web page and OTA updates.
+#
+# Flash and OTA:
+#   1. First flash over USB (find the port in Device Manager, or the hooks' hook.log):
+#        esphome run semaphore-usb-device.yaml --device COM5 --no-logs
+#   2. One-time WiFi setup, the same as every other AI Helper device: join the AP "${ap_ssid}" (password
+#      "${ap_password}") and enter the network in the captive portal. The credentials are kept in flash, so they
+#      survive every later update (secrets.yaml is not used).
+#   3. Every later update over WiFi, which leaves the COM port free for the hooks:
+#        esphome run semaphore-usb-device.yaml --device ai-semaphore-usb.local --no-logs
+#   `esphome logs --device COMx` and a flash both hold the COM port, so the hooks use the HTTP webhook meanwhile;
+#   read the logs over WiFi instead: `esphome logs semaphore-usb-device.yaml --device ai-semaphore-usb.local`.
+substitutions:
+  device_name: ai-semaphore-usb
+  friendly_name: AI Semaphore USB
+  ap_ssid: AP-AI-Sem-USB
+  ap_password: password
+  time_zone: Europe/Kyiv
+  wifi_rssi_update: 60s
+  # ESP32-C3 pins. Keep clear of GPIO18/19 (the USB port) and of the strapping pins GPIO2/8/9
+  # (GPIO8 is also the blue LED and GPIO9 the BOOT button on most mini boards).
+  sem_led_data_pin: GPIO4
+  sem_buzzer_pin: GPIO5
+  # The strip is 3 WS2812 LEDs (the enclosure has three windows; the WiFi semaphore's unlit extra LED is not used
+  # here). Data goes in at the end next to the board, so index 0 is the LED next to the USB end. Red is on the LED
+  # farthest from the USB end - the top of the box when it stands on its USB end - then yellow, then green next to
+  # the board. If the box hangs the other way round, set "LED Order" on the device's web page (below).
+  # Done goes back to Idle by itself after 10 minutes (with nobody at the desk, no HA and no web page to clear it).
+  # Only the first-boot default: change "Done Auto Idle" on the web page (0 = never) and the stored value wins.
+  sem_init_done_idle_minutes: "10"
+  sem_led_count: "3"
+  sem_led_index_green: "0"
+  sem_led_index_yellow: "1"
+  sem_led_index_red: "2"
+  sem_led_first: "0"
+  sem_led_last: "2"
+  usb_led_order_red_far: Red far from USB
+  usb_led_order_red_near: Red next to USB
+  # Reasoning runs the rainbow over the whole strip on this device (the shared default is yellow on one LED). This is
+  # only the first-boot default: once "Reasoning Color" has been changed on the web page the stored choice wins.
+  sem_init_reasoning_color_option: Rainbow
+  # The board's own blue LED flashes on every command from the hooks (ai-helper-usb-serial.yaml). It is
+  # GPIO8 on the SuperMini and lights when the pin is LOW; if it is on at rest and goes dark on a command,
+  # set usb_activity_led_inverted to "false".
+  usb_activity_led_pin: GPIO8
+  usb_activity_led_inverted: "true"
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  build_flags:
+    - -DAI_HELPER_SEMAPHORE_BUILD_ENABLED=1
+  includes:
+    - ai-helper-semaphore.h
+    - ai-helper-usb-serial.h
+  on_boot:
+    priority: -10
+    then:
+      - script.execute: sem_apply_status_outputs
+
+esp32:
+  board: esp32-c3-devkitm-1
+  variant: esp32c3
+  framework:
+    type: esp-idf
+
+# The command channel shares the logger's USB Serial/JTAG port (the ESP32-C3 default, spelled out because
+# ai-helper-usb-serial.h depends on it).
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+
+# The hooks reach the device over USB, so a missing Home Assistant must not reboot it (the common package
+# reboots after 5 min without an API client).
+api:
+  reboot_timeout: 0s
+
+packages:
+  common: !include ai-helper-common.yaml
+  semaphore: !include ai-helper-semaphore.yaml
+  usb_serial: !include ai-helper-usb-serial.yaml
+
+# Everything (statuses, colours, brightness, buzzer, the LED order) can be set from the device's own web page,
+# http://${device_name}.local/ or its IP address, with no Home Assistant. `local` puts the page's scripts in the
+# firmware, so the page also loads when the PC has no internet access.
+web_server:
+  local: true
+
+switch:
+  # Done (the agent stopped): green LED and one beep. Need User Action is already red with two beeps (the shared
+  # defaults). The shared package has the Done beep off; this device turns it on (!extend merges into the shared
+  # switch). Like every restored setting it only applies until the switch has been changed on the web page.
+  - id: !extend sem_sw_done_buzzer_enabled
+    restore_mode: RESTORE_DEFAULT_ON
+
+select:
+  # Which end of the strip is red: "Red far from USB" is the default (red on top when the box stands on its USB
+  # end); "Red next to USB" swaps red and green for a box that hangs the other way up. Stored in flash.
+  - platform: template
+    id: usb_led_order
+    name: ${friendly_name} LED Order
+    icon: mdi:traffic-light
+    optimistic: true
+    restore_value: true
+    entity_category: config
+    options:
+      - ${usb_led_order_red_far}
+      - ${usb_led_order_red_near}
+    initial_option: ${usb_led_order_red_far}
+    on_value:
+      # the restored value at boot; the LEDs are drawn by the on_boot script below
+      - lambda: id(sem_led_order_flipped) = (i == 1);
+    set_action:
+      # a change from the web page / Home Assistant: use the new option now (the select's own state is updated after
+      # this action runs), then redraw the current status on the new order
+      - lambda: id(sem_led_order_flipped) = (x == "${usb_led_order_red_near}");
+      - script.execute: sem_apply_status_outputs

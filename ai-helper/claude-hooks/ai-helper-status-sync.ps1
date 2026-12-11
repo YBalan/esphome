@@ -7,13 +7,20 @@ param(
 
   [string]$PayloadJson,
 
-  [switch]$DryRun
+  [switch]$DryRun,
+
+  # Send even when the cached state says the status was already delivered (set-idle.bat uses it: the device may
+  # have been changed by hand or by its Done timer since).
+  [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
 
 function Read-HookPayload([string]$raw) {
   if ([string]::IsNullOrWhiteSpace($raw)) {
+    # Hooks pipe their payload in. Started by hand from a console (no -PayloadJson) there is nothing to read, and
+    # ReadToEnd would wait for the keyboard forever.
+    if (-not [Console]::IsInputRedirected) { return $null }
     $raw = [Console]::In.ReadToEnd()
   }
 
@@ -258,6 +265,24 @@ function Resolve-Status($mode, $payload) {
   return "reasoning"
 }
 
+# The USB transport (ESP32-C3 semaphore on a COM port, ai-helper-usb.ps1) is shared with the usage script and is
+# optional: without the file everything below runs as before, over the HTTP webhook only.
+$usbHelper = Join-Path $PSScriptRoot "ai-helper-usb.ps1"
+if (Test-Path -LiteralPath $usbHelper) {
+  . $usbHelper
+} else {
+  function Get-AiHelperTransport { return "http" }
+  function Find-AiHelperUsbPort { return $null }
+  function Test-AiHelperDelivered([string]$Via) { return ($Via -like "*http*") }
+  function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http) {
+    $ok = $false
+    try { $ok = [bool](& $Http) } catch {}
+    return @{ sent = $ok; via = $(if ($ok) { "http" } else { "" }); why = $(if ($ok) { "" } else { "http: unreachable" }) }
+  }
+}
+
+# USB first (the device is on the desk, no network involved); the HTTP webhook when USB is missing or busy.
+# AI_HELPER_TRANSPORT=http|usb|both overrides that, see ai-helper-usb.ps1.
 function Invoke-StatusWebhook($status) {
   $endpointMap = @{
     reasoning = "webhook_reasoning"
@@ -273,21 +298,37 @@ function Invoke-StatusWebhook($status) {
 
   $stateFile = Get-StateFile
   # An empty state file (e.g. caught mid-write by a parallel hook) reads as $null.
+  # It holds "<status>|<transport that delivered it>"; older versions wrote just "<status>".
   $previous = if (Test-Path $stateFile) { Get-Content $stateFile -Raw } else { $null }
-  if ($previous -and $previous.Trim() -eq $status) {
-    return "unchanged"
+  $parts = ([string]$previous).Trim() -split "\|", 2
+  if (-not $Force -and $parts[0] -eq $status) {
+    # Skipped only when the last delivery reached every device the transport asks for (see Test-AiHelperDelivered):
+    # a status that only reached USB is sent again to the HTTP device with "both", and the other way round.
+    $via = if ($parts.Count -gt 1) { $parts[1] } else { "http" }
+    if (Test-AiHelperDelivered $via) {
+      return "unchanged"
+    }
   }
 
   $uri = "http://172.16.1.15/button/{0}/press" -f $endpointMap[$status]
+  $http = {
+    try {
+      Invoke-WebRequest -Uri $uri -Method Post -Body "" -TimeoutSec 5 -UseBasicParsing | Out-Null
+      return $true
+    } catch {
+      return $false
+    }
+  }.GetNewClosure()
 
-  try {
-    Invoke-WebRequest -Uri $uri -Method Post -Body "" -TimeoutSec 5 -UseBasicParsing | Out-Null
-    Set-Content -Path $stateFile -Value $status -NoNewline
-    return "sent"
-  } catch {
-    # Status sync must never block the agent.
-    return "device unreachable"
+  $sent = Invoke-AiHelperSend -UsbLines @($status) -Http $http
+  $note = if ($sent.why) { " ($($sent.why))" } else { "" }
+  if ($sent.sent) {
+    Set-Content -Path $stateFile -Value ("{0}|{1}" -f $status, $sent.via) -NoNewline
+    return "sent via=$($sent.via)$note"
   }
+
+  # Status sync must never block the agent.
+  return "device unreachable$note"
 }
 
 # Run from ~/.claude/settings.json (user level, every workspace). Copilot CLI turns a failing
