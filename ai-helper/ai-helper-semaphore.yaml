@@ -4,6 +4,16 @@ substitutions:
   sem_buzzer_pin: GPIO25
   sem_buzzer_pwm_channel: "2"
 
+  # LED strip layout. Index 0 is the first LED after the data pin. The defaults are the WiFi semaphore's: four LEDs
+  # whose first one (index 0) is never lit. A device with another strip overrides these (semaphore-usb-device.yaml
+  # has three LEDs, index 0..2). sem_led_first..sem_led_last are the LEDs the status colours are drawn on.
+  sem_led_count: "4"
+  sem_led_index_red: "3"
+  sem_led_index_yellow: "2"
+  sem_led_index_green: "1"
+  sem_led_first: "1"
+  sem_led_last: "3"
+
   # Status initialization
   sem_init_status_code: "0"
   sem_init_status_option: Idle
@@ -35,6 +45,11 @@ substitutions:
   # Beep timing
   sem_init_beep_on_ms: "150"
   sem_init_beep_off_ms: "120"
+
+  # "Done" falls back to Idle by itself after this many minutes (0 = never). It is the first-boot default of the
+  # "Done Auto Idle" number, which can then be changed on the web page / in HA. The WiFi semaphore keeps 0 (the
+  # old behaviour); semaphore-usb-device.yaml sets 10.
+  sem_init_done_idle_minutes: "0"
 
   # Remaining usage/quota (%) for the active AI tool; 100 = full on boot
   sem_init_usage_remaining: "100"
@@ -111,6 +126,18 @@ globals:
     type: int
     restore_value: no
     initial_value: ${sem_init_active_led_slot}
+  # true swaps the red and green LEDs (yellow stays in the middle). Only a device that has a switch for it (the USB
+  # semaphore's "LED Order") ever sets it; it is false everywhere else.
+  - id: sem_led_order_flipped
+    type: bool
+    restore_value: no
+    initial_value: ${sem_init_bool_false}
+  # millis() when the status last became Done, 0 while it is anything else. The interval below turns Done into Idle
+  # once "Done Auto Idle" minutes have passed since then.
+  - id: sem_done_since
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
   - id: sem_active_led_r
     type: float
     restore_value: no
@@ -162,7 +189,7 @@ light:
     internal: false
     chipset: WS2812
     pin: ${sem_led_data_pin}
-    num_leds: 4
+    num_leds: ${sem_led_count}
     channel_colors: GRB
     restore_mode: ALWAYS_OFF
     default_transition_length: 0s
@@ -179,8 +206,8 @@ light:
     internal: false
     segments:
       - id: sem_status_led_raw
-        from: 3
-        to: 3
+        from: ${sem_led_index_red}
+        to: ${sem_led_index_red}
 
   - platform: partition
     id: sem_status_led_yellow
@@ -188,8 +215,8 @@ light:
     internal: false
     segments:
       - id: sem_status_led_raw
-        from: 2
-        to: 2
+        from: ${sem_led_index_yellow}
+        to: ${sem_led_index_yellow}
 
   - platform: partition
     id: sem_status_led_green
@@ -197,8 +224,8 @@ light:
     internal: false
     segments:
       - id: sem_status_led_raw
-        from: 1
-        to: 1
+        from: ${sem_led_index_green}
+        to: ${sem_led_index_green}
 
 script:
   - id: sem_publish_text_states
@@ -246,8 +273,8 @@ script:
           transition_length: 0s
       - light.addressable_set:
           id: sem_status_led_raw
-          range_from: 1
-          range_to: 3
+          range_from: ${sem_led_first}
+          range_to: ${sem_led_last}
           red: 0%
           green: 0%
           blue: 0%
@@ -358,7 +385,7 @@ script:
 
       - if:
           condition:
-            lambda: return !id(sem_active_rainbow_effect) && id(sem_active_led_slot) == 1;
+            lambda: return !id(sem_active_rainbow_effect) && ai_helper::semaphore::physical_led_slot(id(sem_active_led_slot), id(sem_led_order_flipped)) == 1;
           then:
             - light.turn_on:
                 id: sem_status_led_red
@@ -370,7 +397,7 @@ script:
 
       - if:
           condition:
-            lambda: return !id(sem_active_rainbow_effect) && id(sem_active_led_slot) == 2;
+            lambda: return !id(sem_active_rainbow_effect) && ai_helper::semaphore::physical_led_slot(id(sem_active_led_slot), id(sem_led_order_flipped)) == 2;
           then:
             - light.turn_on:
                 id: sem_status_led_yellow
@@ -382,7 +409,7 @@ script:
 
       - if:
           condition:
-            lambda: return !id(sem_active_rainbow_effect) && id(sem_active_led_slot) == 3;
+            lambda: return !id(sem_active_rainbow_effect) && ai_helper::semaphore::physical_led_slot(id(sem_active_led_slot), id(sem_led_order_flipped)) == 3;
           then:
             - light.turn_on:
                 id: sem_status_led_green
@@ -481,6 +508,11 @@ select:
     restore_value: true
     options: [ "Idle", "Reasoning", "Done", "Need User Action", "Allow Action", "Custom1", "Custom2" ]
     initial_option: ${sem_init_status_option}
+    # Fires for every way the status changes (web page, buttons, HA, API actions, the C3's COM commands) and for the
+    # value restored at boot, so the Done timer starts from the last Done, whichever path set it.
+    on_value:
+      - lambda: |-
+          id(sem_done_since) = (x == "${sem_status_done_option}") ? millis() : 0;
     set_action:
       - logger.log:
           level: INFO
@@ -694,7 +726,40 @@ button:
           id: sem_ai_status_select
           option: ${sem_status_custom2_option}
 
+interval:
+  - interval: 10s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              const float minutes = id(sem_num_done_idle_minutes).state;  // NaN before the number is restored
+              return minutes > 0.0f && id(sem_done_since) != 0 &&
+                     (millis() - id(sem_done_since)) >= (uint32_t) (minutes * 60000.0f);
+          then:
+            - logger.log:
+                level: INFO
+                format: "Done for %.0f min, back to ${sem_init_status_option}"
+                args: [ 'id(sem_num_done_idle_minutes).state' ]
+            - select.set:
+                id: sem_ai_status_select
+                option: ${sem_init_status_option}
+
 number:
+  # Minutes the light stays on Done before it goes back to Idle by itself; 0 = stay on Done until the next status.
+  # The countdown restarts every time Done is set again.
+  - platform: template
+    id: sem_num_done_idle_minutes
+    name: ${friendly_name} Done Auto Idle
+    icon: mdi:timer-outline
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    min_value: 0
+    max_value: 240
+    step: 1
+    unit_of_measurement: min
+    initial_value: ${sem_init_done_idle_minutes}
+
   - platform: template
     id: sem_num_reasoning_brightness
     name: ${friendly_name} Reasoning Brightness

@@ -1,0 +1,68 @@
+# USB command channel for the semaphore: a COM port on the PC instead of an HTTP webhook.
+# Protocol and C++ helpers: ai-helper-usb-serial.h. Host side: claude-hooks/ai-helper-usb.ps1.
+#
+# Needs the semaphore package (sem_ai_status_select, sem_usage_remaining, sem_usage_source) and a chip
+# with the USB Serial/JTAG peripheral (ESP32-C3/C6/H2/S3), with the logger left on USB_SERIAL_JTAG.
+# Only one program can open the COM port at a time: while `esphome logs` or a flash holds it, the
+# hooks fall back to the HTTP webhook.
+
+# Activity LED: the board's blue LED flashes once for every status, usage or source command that arrives,
+# so you can see on the desk that the hooks reached the device. The entry file sets the pin and polarity:
+#   usb_activity_led_pin: GPIO8            (the blue LED on the ESP32-C3 SuperMini)
+#   usb_activity_led_inverted: "true"      (that LED lights when the pin is LOW; use "false" if it is the reverse)
+output:
+  - platform: gpio
+    id: usb_activity_led_output
+    pin:
+      number: ${usb_activity_led_pin}
+      inverted: ${usb_activity_led_inverted}
+      # GPIO2/8/9 are strapping pins; they only matter during reset, and the LED does not pull them.
+      ignore_strapping_warning: true
+
+script:
+  # mode: restart makes a command that arrives during a flash start a fresh flash instead of being ignored.
+  - id: usb_activity_blink
+    mode: restart
+    then:
+      - output.turn_on: usb_activity_led_output
+      - delay: 150ms
+      - output.turn_off: usb_activity_led_output
+
+interval:
+  - interval: 20ms
+    then:
+      - lambda: |-
+          std::string line;
+          while (ai_helper::usb_serial::poll_line(line)) {
+            const auto cmd = ai_helper::usb_serial::parse(line);
+            if (cmd.verb == "ping") {
+              // The uptime lets the host see whether opening the port reset the board.
+              ai_helper::usb_serial::reply("pong " + std::to_string(millis() / 1000));
+            } else if (cmd.verb == "get") {
+              ai_helper::usb_serial::reply(std::string("status ") + id(sem_ai_status_select).current_option());
+            } else if (const char *option = ai_helper::usb_serial::status_option_for(cmd.verb)) {
+              // Same path as the webhook_* buttons: select set_action -> sem_apply_status_outputs.
+              id(sem_ai_status_select).make_call().set_option(option).perform();
+              id(usb_activity_blink).execute();
+              ai_helper::usb_serial::reply("ok " + cmd.verb);
+            } else if (cmd.verb == "usage" && !cmd.arg.empty()) {
+              char *end = nullptr;
+              const float value = strtof(cmd.arg.c_str(), &end);
+              if (end == cmd.arg.c_str() || value < 0.0f || value > 100.0f) {
+                ai_helper::usb_serial::reply("err usage 0-100");
+              } else {
+                id(sem_usage_remaining).make_call().set_value(value).perform();
+                id(usb_activity_blink).execute();
+                ai_helper::usb_serial::reply("ok usage");
+              }
+            } else if (cmd.verb == "source") {
+              // Skip a no-op write: ESPHome's template text logs a misleading "too long to save" warning for it.
+              if (id(sem_usage_source).state != cmd.arg) {
+                id(sem_usage_source).make_call().set_value(cmd.arg).perform();
+              }
+              id(usb_activity_blink).execute();
+              ai_helper::usb_serial::reply("ok source");
+            } else {
+              ai_helper::usb_serial::reply("err unknown");
+            }
+          }

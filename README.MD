@@ -17,7 +17,7 @@ A collection of ESPHome firmware configurations for home automation hardware: bo
 | [`garage/generator/`](garage/generator/) | Garage Generator Controller | ESP32 | Generator control + PZEM telemetry + RF learn/transmit + mirrored servos |
 | [`garage/charger/`](garage/charger/) | Generator Battery Charger | ESP32 | Voltage/temperature-gated relay charger for a generator's idle battery, with OLED status (`garage-charger-esp32-device.yaml`; the ESP8266 variant is obsolete - see below) |
 | [`wc-lights/`](wc-lights/) | WC + Bath Lighting Controller | ESP32 | Door-driven light automation, RGB status strip, visit statistics |
-| [`ai-helper/`](ai-helper/) | AI Helper (Semaphore + Mouse Mover) | ESP32 | RGB/buzzer status semaphore for coding-agent hooks, servo-driven mouse mover |
+| [`ai-helper/`](ai-helper/) | AI Helper (Semaphore + Mouse Mover) | ESP32 / ESP32-C3 | RGB/buzzer status semaphore for coding-agent hooks (WiFi, or a USB-plugged C3 driven over a COM port), servo-driven mouse mover |
 | [`grid-meter/`](grid-meter/) | Grid Meter | ESP32 | PZEM-004T mains meter; all values drop to 0 when the PZEM stops answering (grid off) |
 
 ---
@@ -153,6 +153,7 @@ A collection of ESPHome firmware configurations for home automation hardware: bo
 
 - **Semaphore** — RGB LED + buzzer shows agent status (`Idle`/`Reasoning`/`Done`/`Need User Action`/`Allow Action`/`Custom1`/`Custom2`), each fully configurable (color, LED slot, brightness, buzzer) from Home Assistant
 - Status can be set via HA select entity, native API action, or a plain HTTP button-press endpoint — the latter is used to wire up Claude Code and GitHub Copilot hooks so the agent's live status shows up on the semaphore
+- **USB semaphore** — the same semaphore on an **ESP32-C3 SuperMini plugged into the PC** (`semaphore-usb-device.yaml`, 3-LED strip with a configurable LED order, buzzer, web page without Home Assistant). The hooks drive it over the C3's native USB Serial/JTAG COM port with a small line protocol and fall back to the HTTP webhook when it is missing or busy. `AI_HELPER_TRANSPORT` (`auto`/`usb`/`http`/`both`) chooses which device(s) the hooks update; `both` drives the WiFi and the USB semaphore together. Done falls back to Idle by itself after 10 minutes (**Done Auto Idle**, configurable on the web page, `0` = never), closing a Claude Code/Copilot session sets Idle on every semaphore (USB and WiFi), and `set-idle.bat` does it with one double-click. Includes FreeCAD-generated 3D-printable enclosures and a VS Code task that zips a COM-only installer (`install-usb-only.bat`, `set-idle.bat`) for PCs without the repo
 - **Usage gauge** — a `Usage Remaining` % readout plus a `Usage Source` label showing which tool set it. Claude Code posts its **real plan-session usage** (derived from Anthropic's rate-limit headers) automatically at reasoning start and on `Stop`; Copilot posts best-effort values and updates both source and remaining at reasoning start and at done/stop
 - **Mouse mover** — servo sweep on a timer with LCD menu and physical buttons; random angle/step/delay/period optionally seeded from random.org, with local fallback
 - Buildable as one combined device (`ai-helper.yaml`) or two standalone devices (`semaphore-device.yaml`, `mouse-mover-device.yaml`)

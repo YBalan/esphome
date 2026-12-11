@@ -60,6 +60,25 @@
       }
     },
     {
+      "label": "AI Helper: zip USB-only installer",
+      "detail": "Builds ai-helper/dist/ai-helper-usb-only.zip: install-usb-only.bat plus the Claude and Copilot hook files. Copy it to another PC, extract it and double-click the .bat (COM port only, no VS Code or git needed there).",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/make-usb-installer-zip.ps1"
+      ],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
       "label": "AI Helper: check Copilot hooks (no changes)",
       "detail": "Reports whether ~/.copilot matches ai-helper/copilot-hooks. Changes nothing; the task fails (exit 1) when they differ.",
       "type": "process",

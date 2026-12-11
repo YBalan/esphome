@@ -228,6 +228,15 @@ inline int led_slot_from_assignment(const std::string &assignment) {
   return AI_SEM_DEFAULT_LED_SLOT;
 }
 
+// The LED partition that shows a logical slot. Normally it is the slot itself (1 = red, 2 = yellow, 3 = green); when
+// the strip is mounted the other way round (the "LED Order" setting), red and green swap places and yellow stays.
+inline int physical_led_slot(const int slot, const bool flipped) {
+  if (flipped && slot >= AI_SEM_LED_SLOT_RED && slot <= AI_SEM_LED_SLOT_GREEN) {
+    return AI_SEM_LED_SLOT_RED + AI_SEM_LED_SLOT_GREEN - slot;
+  }
+  return slot;
+}
+
 inline ActiveState compute_active_state(
     const int status_code,
     const StatusConfigArray &configs) {

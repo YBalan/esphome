@@ -9,8 +9,9 @@ neither agent reads the other's user-level files, so nothing runs twice.
 
 **Source of truth: the esphome repo, `ai-helper/copilot-hooks/`.** The installed copy must not be edited. The
 status script itself is shared with the Claude hooks — the installer copies
-[`../claude-hooks/ai-helper-status-sync.ps1`](../claude-hooks/ai-helper-status-sync.ps1), there is no second
-implementation. After a Windows reinstall or on a new PC, clone the repo and run
+[`../claude-hooks/ai-helper-status-sync.ps1`](../claude-hooks/ai-helper-status-sync.ps1) and the USB transport it
+dot-sources, [`../claude-hooks/ai-helper-usb.ps1`](../claude-hooks/ai-helper-usb.ps1) (USB first for the ESP32-C3
+semaphore, HTTP webhook as the fallback), there is no second implementation. After a Windows reinstall or on a new PC, clone the repo and run
 
     powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper\copilot-hooks\install.ps1
 
@@ -30,6 +31,7 @@ Event mapping in `ai-helper.json` (PascalCase event names — Copilot then sends
 | `Notification` (matcher `permission_prompt`) | `allow_action` | `Allow Action` |
 | `Notification` (matcher `elicitation_dialog`) | `need_user_action` | `Need User Action` |
 | `Stop` | `classify-stop` | `Done`, or `Reasoning` while a background shell runs (see below) |
+| `SessionEnd` | `idle` | `Idle` (the Copilot session ended; to the USB and/or the WiFi semaphore per `AI_HELPER_TRANSPORT`) |
 
 Differences from the Claude wiring, on purpose:
 
@@ -66,6 +68,6 @@ Diagnostics are shared with the Claude hooks: every run appends one line to
 `%TEMP%\ai-helper-status-hooks\hook.log`, tagged `[other]` in Copilot sessions (no `CLAUDE_PROJECT_DIR` /
 `CLAUDECODE` in the environment), and the last sent status is cached in
 `%TEMP%\ai-helper-status-hooks\ai-helper-status.txt` — one state for both agents, so whichever agent changes
-the status last wins and unchanged statuses are not re-sent. If the light does not follow Copilot, check that
+the status last wins and unchanged statuses are not re-sent (the state file also records how the status was delivered, `usb`, `http` or `usb+http`, so with `AI_HELPER_TRANSPORT=both` a status that only reached the USB board is still sent to the WiFi device). If the light does not follow Copilot, check that
 log first; in a **sandboxed** Copilot CLI session the hook runs under the sandbox network policy, which may
 block the plain-HTTP call to the device (`result=device unreachable` in the log).

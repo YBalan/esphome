@@ -12,7 +12,7 @@ when a device or component is added or removed.
 | `jbdbms_v2` | `jbdbms_v2.yaml` | `ble_client`, `esp32_ble_tracker`, `jbd_bms_ble`, `ssd1306_i2c`, `mqtt`, `api`, `interval`, `script`, `preferences`, `factory_reset` | `github://syssi/esphome-jbd-bms@main` |
 | `jkbms_v2` | `jkbms_v2.yaml` | `ble_client`, `esp32_ble_tracker`, `jk_bms_ble` (BLE, not UART), `ssd1306_i2c`, `mqtt`, `api`, `interval`, `script`, `preferences`, `factory_reset`, `panic_capture.h` (adapter over the built-in crash handler) | `github://syssi/esphome-jk-bms@main` |
 | `grid-meter` | `grid-meter-device.yaml` (+ `-common`, `-pzem`) | `uart`, `pzemac` (ESPHome `modbus` layer), `sntp` | none |
-| `ai-helper` | `ai-helper.yaml`, `mouse-mover-device.yaml`, `semaphore-device.yaml` (+ common/defaults) | `web_server`, `http_request`, `lcd_pcf8574`, `esp32_rmt_led_strip`, `ledc`, `servo`, `partition` OTA, `light`, `select`, `text` | none |
+| `ai-helper` | `ai-helper.yaml`, `mouse-mover-device.yaml`, `semaphore-device.yaml`, `semaphore-usb-device.yaml` (ESP32-C3, + `ai-helper-usb-serial` package) (+ common/defaults) | `web_server`, `http_request`, `lcd_pcf8574`, `esp32_rmt_led_strip`, `ledc`, `servo`, `partition` OTA, `light`, `select`, `text`, `logger` `USB_SERIAL_JTAG` hardware UART (the C3 COM port command channel) | none |
 | `electrolux-boiler` | `electrolux-boiler.yaml` | `uart`, `mqtt`, `api`, `interval`, `factory_reset` | none |
 | `electrolux-boiler-lcd` | `electrolux-boiler-LCD.yaml` (`test.yaml` is a scratch file) | `st7789v` (`spi`), `light` monochromatic/`ledc`, `mqtt_subscribe`, `web_server` | none |
 | `electrolux-boiler-remote` | `electrolux-boiler-remote.yaml` | `st7789v`, `rotary_encoder`, `mqtt_subscribe`, `light` | none |
@@ -47,7 +47,9 @@ examples are not our devices); `docs/`, `images/`, `stl/`.
 - The ai-helper PowerShell hooks (user level, installed from `ai-helper/claude-hooks/` and
   `ai-helper/copilot-hooks/` to `~/.claude/hooks/ai-helper/` and `~/.copilot/hooks/ai-helper/`) call `web_server` REST
   URLs by entity **name** (for example `/button/webhook_reasoning/press`,
-  `/number/AI Helper Usage Remaining/set`). `web_server` URL/ID changes need a look at them.
+  `/number/AI Helper Usage Remaining/set`). `web_server` URL/ID changes need a look at them. The same
+  scripts (`ai-helper-usb.ps1`) also send line commands (`idle`, `reasoning`, `ping`, replies prefixed `@`) to
+  the C3 build's USB Serial/JTAG COM port, so `logger`/`uart` changes for that build need a look at them too.
 
 ## Related custom code that built-in features may overlap
 - `jkbms_v2/panic_capture.h`, `jkbms_v2/tools/decode_panic.py` and the

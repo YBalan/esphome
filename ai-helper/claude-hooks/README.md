@@ -26,8 +26,9 @@ implementation), so every rule below about the script applies there too. Copilot
 
 | Script | What it does |
 |---|---|
-| `ai-helper-status-sync.ps1 -Mode <status>` | Presses the status webhook on the device (skips when unchanged; the last status is cached in `%TEMP%\ai-helper-status-hooks\ai-helper-status.txt`, one file for every workspace). Always exits 0 and logs to `%TEMP%\ai-helper-status-hooks\hook.log` (mode, filter, status, result, `cwd` of the workspace; the `[claude]`/`[other]` tag is only a guess from environment variables, see below). |
+| `ai-helper-status-sync.ps1 -Mode <status> [-Force]` | Sends the status to the USB semaphore and/or presses the status webhook on the WiFi device, per `AI_HELPER_TRANSPORT` (skips as `unchanged` only when the status equals the cached one **and** the wanted transport(s) already got it, so with `both` a USB-only delivery is still followed by the WiFi call; the last status and how it was delivered, `<status>\|<via>`, is cached in `%TEMP%\ai-helper-status-hooks\ai-helper-status.txt`, one file for every workspace). `-Force` sends even when the cache says it was delivered (`set-idle.bat` uses it). Always exits 0 and logs to `%TEMP%\ai-helper-status-hooks\hook.log` (mode, filter, status, result, `cwd` of the workspace; the `[claude]`/`[other]` tag is only a guess from environment variables, see below). |
 | `ai-helper-usage-sync.ps1` | Pushes the Claude plan usage gauge. Does nothing unless run by Claude Code (`CLAUDE_PROJECT_DIR`/`CLAUDECODE` set), or with `-Override`. |
+| `ai-helper-usb.ps1` | **Not a hook.** The USB transport both scripts dot-source: finds the ESP32-C3 semaphore's COM port (`VID_303A&PID_1001`), sends the command lines under a named mutex, checks the `@ok` replies, and calls the script's HTTP webhook when USB is missing or busy. Protocol, board and environment variables (`AI_HELPER_TRANSPORT`, `AI_HELPER_USB_SERIAL`): [`../README.md`](../README.md#usb-semaphore-esp32-c3). `AI_HELPER_TRANSPORT` is read from the process environment and, when empty there, from the stored user value, so a `setx` also works for sessions that are already running. The default `auto` skips the WiFi device while USB works; use `both` to drive both. Without this file next to them the scripts work as before, HTTP only. |
 
 Event mapping in `~/.claude/settings.json`:
 
@@ -39,6 +40,7 @@ Event mapping in `~/.claude/settings.json`:
 | `Notification` `permission_prompt` | status `allow_action` |
 | `Notification` `elicitation_dialog` | status `need_user_action` |
 | `Stop` | status `classify-stop`, plus usage sync |
+| `SessionEnd` | status `idle` (the session was closed or cleared; goes to the USB and/or the WiFi semaphore like every other status, per `AI_HELPER_TRANSPORT`) |
 
 `PreToolUse` and `Notification` commands also pass a `-PayloadFilter` to the status script. Copilot loads
 Claude-style settings but ignores the `matcher` (observed: `preToolUse` fired for every tool call, so the
@@ -96,7 +98,13 @@ Rules for editing the hook commands in `~/.claude/settings.json`:
   breaks (every filter fails closed and `classify-stop` always says `done`). This script did exactly that
   until the `-Depth` was removed.
 - **Never print to stdout from the status script.** `UserPromptSubmit` stdout is injected into Claude's
-  context. It only logs to the file.
+  context. It only logs to the file. The same goes for `ai-helper-usb.ps1`: its functions return values, they
+  never write output.
+- **Never drive DTR/RTS on the USB port.** The ESP32-C3's USB Serial/JTAG block resets the chip or enters the
+  bootloader on certain DTR/RTS sequences. `ai-helper-usb.ps1` sets both off before opening; keep it that way
+  (opening it 40 times in a row left the board running).
+- **Use .NET registry calls, not `Get-ChildItem HKLM:`, to find the port.** The PowerShell registry provider costs
+  about half a second to load and this runs on every hook; the .NET calls take about 40 ms.
 - **Don't rely on `${CLAUDE_PROJECT_DIR}` or `args`.** Copilot doesn't define the variable, and the scripts no
   longer live in the project. The commands find them through `$env:USERPROFILE`, so they work from any
   working directory.
