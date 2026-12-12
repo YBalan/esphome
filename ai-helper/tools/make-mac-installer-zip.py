@@ -34,10 +34,12 @@ INSTALL
 4. If it says Python 3 is needed, run  xcode-select --install  , wait for it to finish, then repeat step 3.
 5. Restart Claude Code and Copilot.
 
-It installs the Claude Code and GitHub Copilot hooks for your user. Add a word to the command for only one:
-claude, copilot, or codex (OpenAI Codex is not in the default; afterwards run /hooks in Codex and trust the
-AI Helper hooks). Hooks you already have are kept; what the installer changes is first copied to
-~/.ai-helper/backups. The unzipped folder can be deleted afterwards.
+It installs the Claude Code and GitHub Copilot hooks for your user. To choose, add names to the command
+(claude, copilot, codex). All three:  bash install.command claude copilot codex
+OpenAI Codex is not in the default; after installing it, run /hooks in Codex and trust the AI Helper hooks.
+There are no separate folders per agent: install.py holds the hooks for all three. Hooks you already have are
+kept; what the installer changes is first copied to ~/.ai-helper/backups. The unzipped folder can be deleted
+afterwards.
 
 SETTING THE LIGHT TO IDLE
 
