@@ -6,6 +6,7 @@ rem
 rem   install-usb-only.bat            Claude Code and Copilot hooks
 rem   install-usb-only.bat claude     only the Claude Code hooks
 rem   install-usb-only.bat copilot    only the Copilot hooks
+rem   install-usb-only.bat codex      only the OpenAI Codex hooks (not in the default, it creates ~\.codex)
 rem
 rem It also sets AI_HELPER_TRANSPORT=usb for your user, so the hooks use the COM port only and never the WiFi
 rem webhook (if the COM port is busy or the board is unplugged nothing is sent). Needs Windows PowerShell 5.1,
@@ -20,7 +21,8 @@ set "FAILED=0"
 if /i "%WHAT%"=="all" goto args_ok
 if /i "%WHAT%"=="claude" goto args_ok
 if /i "%WHAT%"=="copilot" goto args_ok
-echo Unknown argument "%WHAT%". Use: install-usb-only.bat [claude^|copilot]
+if /i "%WHAT%"=="codex" goto args_ok
+echo Unknown argument "%WHAT%". Use: install-usb-only.bat [claude^|copilot^|codex]
 set "FAILED=1"
 goto done
 
@@ -31,6 +33,7 @@ if not exist "%HERE%claude-hooks\install.ps1" (
   goto done
 )
 
+if /i "%WHAT%"=="codex" goto codex
 if /i "%WHAT%"=="copilot" goto copilot
 echo.
 echo === Claude Code hooks
@@ -42,6 +45,19 @@ if /i "%WHAT%"=="claude" goto transport
 echo.
 echo === GitHub Copilot hooks
 %PS% -File "%HERE%copilot-hooks\install.ps1"
+if errorlevel 1 set "FAILED=1"
+
+goto transport
+
+:codex
+if not exist "%HERE%codex-hooks\install.ps1" (
+  echo codex-hooks\install.ps1 is not next to this file. Copy the whole ai-helper folder.
+  set "FAILED=1"
+  goto done
+)
+echo.
+echo === OpenAI Codex hooks
+%PS% -File "%HERE%codex-hooks\install.ps1"
 if errorlevel 1 set "FAILED=1"
 
 :transport
@@ -68,5 +84,6 @@ if "%FAILED%"=="1" (
   echo Done. Restart Claude Code and Copilot, and VS Code if you start them from it: the hooks and the
   echo transport setting are read when a session starts.
 )
+if /i "%WHAT%"=="codex" if not "%FAILED%"=="1" echo For Codex also run /hooks in Codex and trust the AI Helper hooks.
 pause
 endlocal & exit /b %FAILED%

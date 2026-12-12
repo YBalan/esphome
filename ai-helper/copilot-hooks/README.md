@@ -31,6 +31,7 @@ Event mapping in `ai-helper.json` (PascalCase event names — Copilot then sends
 | `Notification` (matcher `permission_prompt`) | `allow_action` | `Allow Action` |
 | `Notification` (matcher `elicitation_dialog`) | `need_user_action` | `Need User Action` |
 | `Stop` | `classify-stop` | `Done`, or `Reasoning` while a background shell runs (see below) |
+| `SessionStart` | `idle` | `Idle` (a Copilot session starts from Idle, e.g. after the light was left on Done) |
 | `SessionEnd` | `idle` | `Idle` (the Copilot session ended; to the USB and/or the WiFi semaphore per `AI_HELPER_TRANSPORT`) |
 
 Differences from the Claude wiring, on purpose:

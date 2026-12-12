@@ -61,7 +61,7 @@
     },
     {
       "label": "AI Helper: zip USB-only installer",
-      "detail": "Builds ai-helper/dist/ai-helper-usb-only.zip: install-usb-only.bat plus the Claude and Copilot hook files. Copy it to another PC, extract it and double-click the .bat (COM port only, no VS Code or git needed there).",
+      "detail": "Builds ai-helper/dist/ai-helper-usb-only.zip: install-usb-only.bat plus the Claude, Copilot and Codex hook files. Copy it to another PC, extract it and double-click the .bat (COM port only, no VS Code or git needed there).",
       "type": "process",
       "command": "powershell.exe",
       "args": [
@@ -89,6 +89,45 @@
         "Bypass",
         "-File",
         "${workspaceFolder}/ai-helper/copilot-hooks/install.ps1",
+        "-Check"
+      ],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "AI Helper: install Codex hooks",
+      "detail": "Copies ai-helper/codex-hooks (plus the shared status script) to ~/.codex/hooks and merges the hooks into ~/.codex/hooks.json (keeps your own hooks, backs up what it changes, safe to repeat). Afterwards run /hooks in Codex to trust the hooks and restart Codex sessions.",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}/ai-helper/codex-hooks/install.ps1"
+      ],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "AI Helper: check Codex hooks (no changes)",
+      "detail": "Reports whether ~/.codex matches ai-helper/codex-hooks. Changes nothing; the task fails (exit 1) when they differ.",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}/ai-helper/codex-hooks/install.ps1",
         "-Check"
       ],
       "problemMatcher": [],

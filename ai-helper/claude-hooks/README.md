@@ -12,8 +12,11 @@ and run
     powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper\claude-hooks\install.ps1
 
 It copies the scripts and this README to `~/.claude/hooks/ai-helper/` and merges `settings-hooks.json` into
-`~/.claude/settings.json`: only hook groups that run these scripts are replaced, every other hook and setting is
-kept, and whatever it changes is first copied to `~/.claude/backups/ai-helper-install-<time>/`. Safe to run again
+`~/.claude/settings.json`. **Existing hooks are merged, not overwritten:** only hooks whose command runs
+`ai-helper-status-sync.ps1` or `ai-helper-usage-sync.ps1` (from any folder, `/` or `\` in the path, so an older
+hand-written copy is replaced instead of doubled) are replaced; every other hook (also one that shares a group with
+ours, and your own `matcher`s), every other event and every other setting is kept. Ours are added after yours on the
+same event, and Claude runs all hooks of an event, so both run. Whatever it changes is first copied to `~/.claude/backups/ai-helper-install-<time>/`. Safe to run again
 (changes nothing when already in sync). To change a hook, edit the repo copy and run it again;
 `install.ps1 -Check` lists differences without changing anything (exit code 1 = not in sync). Claude sessions
 read hooks at start, so restart them afterwards.
@@ -30,6 +33,12 @@ implementation), so every rule below about the script applies there too. Copilot
 | `ai-helper-usage-sync.ps1` | Pushes the Claude plan usage gauge. Does nothing unless run by Claude Code (`CLAUDE_PROJECT_DIR`/`CLAUDECODE` set), or with `-Override`. |
 | `ai-helper-usb.ps1` | **Not a hook.** The USB transport both scripts dot-source: finds the ESP32-C3 semaphore's COM port (`VID_303A&PID_1001`), sends the command lines under a named mutex, checks the `@ok` replies, and calls the script's HTTP webhook when USB is missing or busy. Protocol, board and environment variables (`AI_HELPER_TRANSPORT`, `AI_HELPER_USB_SERIAL`): [`../README.md`](../README.md#usb-semaphore-esp32-c3). `AI_HELPER_TRANSPORT` is read from the process environment and, when empty there, from the stored user value, so a `setx` also works for sessions that are already running. The default `auto` skips the WiFi device while USB works; use `both` to drive both. Without this file next to them the scripts work as before, HTTP only. |
 
+Other agents run these scripts too: [Copilot](../copilot-hooks/README.md) and [Codex](../codex-hooks/README.md) have
+their own installers that copy them, and **Devin** (CLI/Desktop) reads `~/.claude/settings.json` by default, so these
+hooks should also fire in Devin sessions (see [Devin](../README.md#devin); untested). The `[claude]`, `[codex]`,
+`[devin]` or `[other]` tag in `hook.log` is a guess: the installed folder (`.codex`), `DEVIN_PROJECT_DIR`,
+`CLAUDE_PROJECT_DIR`/`CLAUDECODE`.
+
 Event mapping in `~/.claude/settings.json`:
 
 | Event | `-Mode` / script |
@@ -40,6 +49,7 @@ Event mapping in `~/.claude/settings.json`:
 | `Notification` `permission_prompt` | status `allow_action` |
 | `Notification` `elicitation_dialog` | status `need_user_action` |
 | `Stop` | status `classify-stop`, plus usage sync |
+| `SessionStart` (matcher `startup\|resume\|clear`, not `compact`: a compaction happens in the middle of work) | status `idle` (a new, resumed or cleared session starts from Idle, e.g. after the light was left on Done) |
 | `SessionEnd` | status `idle` (the session was closed or cleared; goes to the USB and/or the WiFi semaphore like every other status, per `AI_HELPER_TRANSPORT`) |
 
 `PreToolUse` and `Notification` commands also pass a `-PayloadFilter` to the status script. Copilot loads

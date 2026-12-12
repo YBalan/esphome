@@ -6,9 +6,10 @@ Installs the AI Helper Claude Code hooks at USER level (every repo + the desktop
 
 What it does:
   1. copies the scripts + README that sit next to this file to <ClaudeDir>\hooks\ai-helper\
-  2. merges the "hooks" block of settings-hooks.json into <ClaudeDir>\settings.json. Hook groups whose command
-     runs one of these scripts (the path contains "ai-helper/ai-helper-") are replaced; every other hook and
-     every other setting is kept. A missing settings.json is created from settings-hooks.json as it is.
+  2. merges the "hooks" block of settings-hooks.json into <ClaudeDir>\settings.json. Hooks whose command runs
+     ai-helper-status-sync.ps1 or ai-helper-usage-sync.ps1 (from any folder, with / or \ in the path, so an older
+     hand-written copy is replaced too, not doubled) are replaced; every other hook, also one that shares a group
+     with ours, and every other setting is kept. A missing settings.json is created from settings-hooks.json.
   3. whatever it changes is first copied to <ClaudeDir>\backups\ai-helper-install-<time>\
 Running it again when nothing differs changes nothing. An unreadable settings.json is never touched.
 Works on Windows PowerShell 5.1 (what a fresh Windows has, and what the hook commands run). Keep this file ASCII.
@@ -24,7 +25,7 @@ $hooksDir     = Join-Path $ClaudeDir 'hooks\ai-helper'
 $settingsPath = Join-Path $ClaudeDir 'settings.json'
 $snippetPath  = Join-Path $src 'settings-hooks.json'
 $files        = 'ai-helper-status-sync.ps1', 'ai-helper-usage-sync.ps1', 'ai-helper-usb.ps1', 'README.md'
-$marker       = 'ai-helper/ai-helper-'
+$ownedScript  = 'ai-helper-(status|usage)-sync\.ps1'     # a hook running one of our scripts is ours, wherever it lives
 $backupDir    = Join-Path $ClaudeDir ('backups\ai-helper-install-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $utf8NoBom    = New-Object System.Text.UTF8Encoding($false)
 $todo         = New-Object System.Collections.Generic.List[string]
@@ -38,8 +39,10 @@ function Backup([string]$path, [string]$relative) {
   Copy-Item $path $to -Force
 }
 
+function Test-OwnedHook($hook) { return ([string]$hook.command -match $ownedScript) }
+
 function Test-Owned($group) {
-  foreach ($h in @($group.hooks)) { if ([string]$h.command -like "*$marker*") { return $true } }
+  foreach ($h in @($group.hooks)) { if (Test-OwnedHook $h) { return $true } }
   return $false
 }
 
@@ -82,9 +85,15 @@ if ($createSettings) {
     $merged | Add-Member -Force -NotePropertyName hooks -NotePropertyValue (New-Object psobject)
   }
 
-  # replace our groups in place (an event keeps its position), keep everything that is not ours
+  # replace our hooks (an event keeps its position), keep everything that is not ours: a group that holds only our
+  # hooks goes, in a group that also holds someone else's hook only ours is taken out
   foreach ($name in @($merged.hooks.PSObject.Properties | ForEach-Object { $_.Name })) {
-    $kept = @(@($merged.hooks.$name) | Where-Object { -not (Test-Owned $_) })
+    $kept = @()
+    foreach ($g in @($merged.hooks.$name)) {
+      if (-not (Test-Owned $g)) { $kept += $g; continue }
+      $rest = @(@($g.hooks) | Where-Object { -not (Test-OwnedHook $_) })
+      if ($rest.Count -gt 0) { $g.hooks = [object[]]$rest; $kept += $g }
+    }
     if ($snippet.hooks.PSObject.Properties[$name]) { $merged.hooks.$name = [object[]]($kept + @($snippet.hooks.$name)) }
     elseif ($kept.Count -eq 0) { $merged.hooks.PSObject.Properties.Remove($name) }
     else { $merged.hooks.$name = [object[]]$kept }

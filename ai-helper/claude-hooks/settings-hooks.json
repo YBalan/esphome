@@ -1,5 +1,17 @@
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '$payload=[Console]::In.ReadToEnd(); & (Join-Path $env:USERPROFILE .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode idle -PayloadJson $payload; exit 0'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "UserPromptSubmit": [
       {
         "hooks": [

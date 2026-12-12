@@ -49,6 +49,7 @@ Common electronics for both modules:
 | [`ai-helper-mouse-mover.yaml`](ai-helper-mouse-mover.yaml) / [`.h`](ai-helper-mouse-mover.h) | Mouse mover module: servo sweep, LCD menu, random.org-seeded randomization |
 | [`ai-helper-mouse-mover-defaults.yaml`](ai-helper-mouse-mover-defaults.yaml) | Mouse mover substitutions: pins, angle/step/delay ranges, timing |
 | [`claude-hooks/`](claude-hooks/) | Claude Code **user-level** hooks for the semaphore (status light + usage gauge): scripts (incl. `ai-helper-usb.ps1`, the USB transport shared with the Copilot hooks), `settings-hooks.json`, `install.ps1` — see [Claude Code](#claude-code) |
+| [`codex-hooks/`](codex-hooks/) | OpenAI Codex **user-level** hooks for the semaphore (Codex CLI and the Codex part of the ChatGPT desktop app; same status script): `hooks.template.json`, `install.ps1` — see [OpenAI Codex](#openai-codex) |
 | [`copilot-hooks/`](copilot-hooks/) | GitHub Copilot **user-level** hooks for the semaphore (status light, reusing the same status script): `ai-helper.json`, `install.ps1` — see [GitHub Copilot](#github-copilot) |
 | [`install-usb-only.bat`](install-usb-only.bat) | One-click hook install for a PC that only has the USB semaphore (Claude + Copilot hooks, `AI_HELPER_TRANSPORT=usb`, pings the board) — see [USB semaphore](#usb-semaphore-esp32-c3) |
 | [`tools/`](tools/) | `decode_panic.py` (crash decoder, see [Crash diagnostics](#crash-diagnostics)), `make-usb-installer-zip.ps1` (VS Code task **AI Helper: zip USB-only installer**, writes `dist/ai-helper-usb-only.zip`) and `semaphor_c3_cad.py` (FreeCAD generator of the C3 enclosures in `stl/`) |
@@ -105,7 +106,7 @@ Try it from any terminal on the port (DTR/RTS off), or from PowerShell: `. claud
 
 Set one for every session with `setx AI_HELPER_TRANSPORT both`. The scripts read the process environment first and, when it has no value, the stored user value (`HKCU\Environment`), so agent sessions that were started before the `setx` pick it up on the next hook without a restart (an unset or unknown value means `auto`). A repeated status is skipped as `unchanged` only when the wanted transport(s) already got it: with `both` a status that reached only the USB board is still sent to the WiFi device (`hook.log`: `sent via=usb+http`, then `unchanged`). On a PC that only has the USB semaphore (no VS Code, no git needed): build the package with the VS Code task **`AI Helper: zip USB-only installer`** (it writes `ai-helper/dist/ai-helper-usb-only.zip`, from [`tools/make-usb-installer-zip.ps1`](tools/make-usb-installer-zip.ps1)), copy the zip over, extract it and double-click `install-usb-only.bat` (the same file as [`install-usb-only.bat`](install-usb-only.bat) here). It installs the Claude Code and Copilot hooks (`install-usb-only.bat claude` or `copilot` for one of them), sets `AI_HELPER_TRANSPORT=usb` so the hooks use the COM port only, and pings the board to show that it was found. `hook.log` shows what happened: `result=sent via=usb`, `sent via=http (usb: COM5 busy)`, `sent via=usb+http`.
 
-**Back to Idle without Home Assistant or the web page.** Three ways, which stack: (1) *Done* returns to *Idle* by itself after **Done Auto Idle** minutes (10 on the C3, `0` = never; changed on the device's web page; the WiFi semaphore ships with `0`); (2) closing or clearing a Claude Code or Copilot session sends `idle` (the `SessionEnd` hook, to whichever semaphore `AI_HELPER_TRANSPORT` selects, so the WiFi device gets it too with `http` or `both`); (3) [`set-idle.bat`](set-idle.bat) (also in the zip) sends it on demand and says whether it arrived, from any folder: copy it to the Desktop or pin it. Use it after interrupting Claude Code with Ctrl+C, which runs no hook and leaves the light on *Reasoning*. The hook entry has `timeout: 10`, which Claude Code honours when it exits: tested on 2.1.339, a one-line `claude -p` session logged `Stop` -> `done` and then `SessionEnd` -> `idle` (`sent via=http`) as it closed, with each run taking 1.5-2.5 s. Older Claude Code builds cut `SessionEnd` hooks off after about 1.5 s; if the light stays on after you close a session there, raise it with `setx CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS 10000`, or rely on the Done timer and `set-idle.bat`.
+**Back to Idle without Home Assistant or the web page.** Three ways, which stack: (1) *Done* returns to *Idle* by itself after **Done Auto Idle** minutes (10 on the C3, `0` = never; changed on the device's web page; the WiFi semaphore ships with `0`); (2) starting and closing a Claude Code or Copilot session sends `idle` (the `SessionStart` and `SessionEnd` hooks, to whichever semaphore `AI_HELPER_TRANSPORT` selects, so the WiFi device gets it too with `http` or `both`); (3) [`set-idle.bat`](set-idle.bat) (also in the zip) sends it on demand and says whether it arrived, from any folder: copy it to the Desktop or pin it. Use it after interrupting Claude Code with Ctrl+C, which runs no hook and leaves the light on *Reasoning*. The hook entry has `timeout: 10`, which Claude Code honours when it exits: tested on 2.1.339, a one-line `claude -p` session logged `Stop` -> `done` and then `SessionEnd` -> `idle` (`sent via=http`) as it closed, with each run taking 1.5-2.5 s. Older Claude Code builds cut `SessionEnd` hooks off after about 1.5 s; if the light stays on after you close a session there, raise it with `setx CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS 10000`, or rely on the Done timer and `set-idle.bat`.
 
 **One program at a time.** Windows gives a COM port to a single process. The hooks serialise themselves with a named mutex (several can fire at once), but `esphome logs --device COMx`, a serial monitor or a flash holds the port: the hooks then fall back to HTTP (about half a second slower). Read the logs over WiFi instead: `esphome logs semaphore-usb-device.yaml --device ai-semaphore-usb.local`. Opening the port does not reset the board (the hooks keep DTR/RTS off; 40 consecutive opens were tested).
 
@@ -137,6 +138,8 @@ POST http://<device-ip>/button/webhook_<status>/press
 ```
 
 Replace `<device-ip>` with the semaphore's IP (find it in your router/DHCP leases, or use the ESPHome dashboard). This repo's example scripts point at `172.16.1.15`.
+
+**The same hooks serve the WiFi semaphore and the [USB one](#usb-semaphore-esp32-c3); there is no separate WiFi install.** The installers below do not choose a device, `AI_HELPER_TRANSPORT` does, on every hook run. When it is unset (`auto`), a PC with no USB board sends everything to this webhook, while a working USB board takes the status instead; `http` means WiFi only and `both` updates both. Do not use [`install-usb-only.bat`](install-usb-only.bat) for a WiFi semaphore: it sets `usb`, so nothing is sent over HTTP. If you already ran it, run `setx AI_HELPER_TRANSPORT http` (or `both`) and restart the agent sessions, and VS Code if you start them from it.
 
 ### Available webhook statuses
 
@@ -186,9 +189,9 @@ Claude Code hooks are **user level** since 2026-11-16: they are defined in `~/.c
 powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper\claude-hooks\install.ps1
 ```
 
-In VS Code the same thing is a task: **Terminal → Run Task… → `AI Helper: install Claude hooks`** (and `AI Helper: check Claude hooks (no changes)` for the read-only check), defined in [`.vscode/tasks.json`](../.vscode/tasks.json). The installer copies the scripts to `~/.claude/hooks/ai-helper/` and merges the hooks into `~/.claude/settings.json`, keeping every other setting and hook (previous files go to `~/.claude/backups/ai-helper-install-<time>/`). It is safe to run again; `install.ps1 -Check` only reports differences (exit code 1 = not in sync). To change a hook, edit the files in `claude-hooks/`, run `install.ps1`, and restart the Claude session.
+In VS Code the same thing is a task: **Terminal → Run Task… → `AI Helper: install Claude hooks`** (and `AI Helper: check Claude hooks (no changes)` for the read-only check), defined in [`.vscode/tasks.json`](../.vscode/tasks.json). The installer copies the scripts to `~/.claude/hooks/ai-helper/` and **merges** the hooks into `~/.claude/settings.json`: your own hooks (also on the same events, with their matchers) and settings are kept and ours are added after them, and only hooks that run `ai-helper-status-sync.ps1` / `ai-helper-usage-sync.ps1` are replaced, whatever folder an older copy points to, so nothing is doubled; the Copilot installer writes its own `~/.copilot/hooks/ai-helper.json` and leaves your other hook files alone (previous files go to `~/.claude/backups/ai-helper-install-<time>/`). It is safe to run again; `install.ps1 -Check` only reports differences (exit code 1 = not in sync). To change a hook, edit the files in `claude-hooks/`, run `install.ps1`, and restart the Claude session.
 
-1. Confirm the semaphore IP in [`claude-hooks/ai-helper-status-sync.ps1`](claude-hooks/ai-helper-status-sync.ps1) (`$uri` line) matches your device, then run `install.ps1`.
+1. Confirm the semaphore IP in [`claude-hooks/ai-helper-status-sync.ps1`](claude-hooks/ai-helper-status-sync.ps1) (`$uri` line) and [`claude-hooks/ai-helper-usage-sync.ps1`](claude-hooks/ai-helper-usage-sync.ps1) (`$DeviceIp`) matches your device, then run `install.ps1`.
 2. The user-level settings wire the events like this:
 
    | Claude Code hook | `-Mode` | Resulting status |
@@ -198,6 +201,7 @@ In VS Code the same thing is a task: **Terminal → Run Task… → `AI Helper: 
    | `Notification` (matcher: `permission_prompt`) | `allow_action` | `Allow Action` |
    | `Notification` (matcher: `elicitation_dialog`) | `need_user_action` | `Need User Action` |
    | `Stop` | `classify-stop` | inferred from the final assistant message (see below) |
+   | `SessionStart` (matcher `startup\|resume\|clear`) | `idle` | `Idle` (a new, resumed or cleared session starts from Idle) |
    | `SessionEnd` | `idle` | `Idle` (the session was closed or cleared) |
 
 3. `classify-stop` mode reads the hook JSON payload from stdin, extracts the last assistant message, and pattern-matches it: mentions of asking permission → `Allow Action`, mentions of a manual step needed from the user → `Need User Action`, otherwise → `Done`.
@@ -232,7 +236,28 @@ curl.exe -s -o NUL -X POST -d "" "http://172.16.1.15/button/webhook_idle/press"
 
 The user-level `ai-helper-usage-sync.ps1` reports the **Claude** plan, so it deliberately does nothing in a Copilot session (it exits unless `CLAUDE_PROJECT_DIR`/`CLAUDECODE` is set, or `-Override` is given). Nothing sets the gauge for Copilot automatically.
 
-To point the integration at your own device, replace `172.16.1.15` in `ai-helper-status-sync.ps1` and `ai-helper-usage-sync.ps1` (in `claude-hooks/`), then run both installers (`claude-hooks\install.ps1` and `copilot-hooks\install.ps1`).
+To point the integration at your own device, replace `172.16.1.15` in `ai-helper-status-sync.ps1` and `ai-helper-usage-sync.ps1` (in `claude-hooks/`), then run the installers (`claude-hooks\install.ps1`, `copilot-hooks\install.ps1` and, if you use Codex, `codex-hooks\install.ps1`).
+
+### OpenAI Codex
+
+Codex (the CLI and the Codex part of the ChatGPT desktop app) has the same kind of lifecycle hooks, in `~/.codex/hooks.json` (or `$CODEX_HOME`), in the same JSON shape as Claude's. [`codex-hooks/`](codex-hooks/) installs them **user-level**:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper\codex-hooks\install.ps1
+```
+
+or the VS Code tasks **`AI Helper: install Codex hooks`** / **`AI Helper: check Codex hooks (no changes)`**, or `install-usb-only.bat codex` from the USB-only package (Codex is not part of its default). The installer **merges** into an existing `hooks.json` (your own hooks stay, only older copies of ours are replaced), copies the shared status script to `~/.codex/hooks/ai-helper/` and backs up what it changes. Then run **`/hooks` in Codex and trust the AI Helper hooks** (Codex skips hooks it has not been told to trust, and a changed hook must be trusted again). The mapping is the Claude one, plus `Interrupt` -> `Idle`, which fixes the light left on *Reasoning* after you interrupt a turn: `SessionStart` -> idle, `UserPromptSubmit`/`PostToolUse` -> reasoning, `PermissionRequest` -> allow action, `Stop` -> classify (the payload has `last_assistant_message`), `SessionEnd` -> idle; details, timeouts and what to check in [`codex-hooks/README.md`](codex-hooks/README.md). **Written from OpenAI's documentation and not yet run against a real Codex**; the log lines are tagged `[codex]`. Plain ChatGPT chat has no hook or status API, so it cannot drive the light.
+
+### Devin
+
+*Not tested here (no Devin installed).* Devin's CLI and Desktop have Claude-format lifecycle hooks and, per [Devin's docs](https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks), also read `~/.claude/settings.json` by default (`read_config_from.claude`), so after `claude-hooks\install.ps1` the [Claude Code hooks](#claude-code) should already fire in Devin sessions: no separate install, and on purpose none of ours in `%APPDATA%\devin\config.json`, which would run every hook twice. `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` and `SessionEnd` match one to one, a Devin question (`ask_user_question`) is treated like Claude's `AskUserQuestion`, and the log lines are tagged `[devin]` (Devin sets `DEVIN_PROJECT_DIR`). Devin has no `Notification` event, so its approval prompts are not covered; to light them add this to `%APPDATA%\devin\config.json` (merge it into an existing `"hooks"` object):
+
+```json
+{ "hooks": { "PermissionRequest": [ { "hooks": [ { "type": "command", "timeout": 10,
+  "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:/Users/<you>/.claude/hooks/ai-helper/ai-helper-status-sync.ps1\" -Mode allow_action" } ] } ] } }
+```
+
+Do not put that `PermissionRequest` hook in `~/.claude/settings.json`: Claude Code runs it before it shows its permission dialog and would delay the dialog by the script's second or so (Claude already has the `Notification` hook for this). Devin's docs do not state whether the Devin CLI runs on Windows, which shell starts a hook, the default timeout or whether hooks need trusting, so check `hook.log` after the first session. **Devin cloud sessions** run on Devin's servers: hooks there cannot reach this PC's USB port or the LAN device, so they cannot drive the light.
 
 ---
 
