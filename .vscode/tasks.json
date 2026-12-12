@@ -79,6 +79,21 @@
       }
     },
     {
+      "label": "AI Helper: zip Mac USB installer",
+      "detail": "Builds ai-helper/dist/ai-helper-usb-mac.zip: install.command with the macOS hook script (Claude, Copilot, Codex). Copy it to a Mac, unzip it and run 'bash install.command' in Terminal (USB semaphore only).",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "${workspaceFolder}/ai-helper/tools/make-mac-installer-zip.py"
+      ],
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
       "label": "AI Helper: check Copilot hooks (no changes)",
       "detail": "Reports whether ~/.copilot matches ai-helper/copilot-hooks. Changes nothing; the task fails (exit 1) when they differ.",
       "type": "process",
