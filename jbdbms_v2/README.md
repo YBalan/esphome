@@ -55,7 +55,18 @@ If the unit has no COM access, resets are diagnosed from Home Assistant. Same en
 
 - `JBD Reset Reason`: why the last reset happened (`exception/panic`, `task watchdog`, ...).
 - `JBD Heap *`, `JBD Loop Stack Free`, `JBD Loop Max Time`, `JBD Uptime`: put them in one history graph to tell leaks, stack overflow and loop stalls apart. `JBD Loop Stack Free` also shows whether the larger loop stack is needed.
-- `JBD Last Watchdog`, `JBD Last Watchdog Backtrace`, `JBD Last Watchdog BT Host Tasks`, `JBD Last Watchdog BT HCI Tasks`: the ESPHome component the main loop was in when the task watchdog fired, and the saved call stacks of `loopTask` and the Bluetooth tasks. Recorded by the watchdog interrupt hook in `wdt_forensics.h`.
+- `JBD Last Watchdog Backtrace`, `JBD Last Watchdog BT Host Tasks`, `JBD Last Watchdog BT HCI Tasks`: the saved call stacks of `loopTask` and the Bluetooth tasks. Recorded by the watchdog interrupt hook (or the stall sampler) in `wdt_forensics.h`.
+- `JBD Last Watchdog`: a one-line summary of the last watchdog reset (`n/a` after any other reset).
+  - Task watchdog: `<component> (uptime Ns)`, the ESPHome component the main loop was in.
+    `(stalled Ns ... no watchdog interrupt)` means the watchdog interrupt never ran and the once-a-second
+    stall sampler caught it instead. `unknown (no record; loop ran until ..., system until ...)` means
+    neither saw anything: about equal numbers = everything stopped at once (look at power first).
+  - Interrupt watchdog: `CPU0 stopped 300ms before CPU1 (task X); loop in <component>, uptime Ns`, or
+    `both CPUs stopped together (...)`. `flash busy` means a flash write was in progress.
+- `JBD Last Watchdog CPU0` / `CPU1`: what each CPU ran at its last tick (1 ms) before any watchdog
+  reset: `elf=<id> uptime 12.345s task <name>: 0x... 0x...`. This is the only evidence when an interrupt
+  watchdog leaves `Last Panic` at `n/a`. It shows what led into the freeze, at most 1 ms before it, not
+  necessarily the instruction that hung.
 - `JBD Last Panic` / `JBD Last Panic Backtrace`: reason, crashed core, PC, fault address, ELF id (`elf=<id>`) and code addresses of the last panic. ESPHome's built-in crash handler stores it; `panic_capture.h` replays it at boot through `logger: on_message` and publishes it. Never add `--wrap=esp_panic_handler` or define `__wrap_esp_panic_handler`: ESPHome already does, and the link fails.
 
 Every build copies its ELF to `elf-archive/` (git-ignored, newest 20 kept) through the `elf_archive/` local ESP-IDF component, because a panic can only be decoded with the ELF of the build that was running. Paste the text of both panic sensors:
@@ -67,6 +78,12 @@ python tools\decode_panic.py "<text of JBD Last Panic> <text of JBD Last Panic B
 (`--elf <file>` overrides the choice.) Only builds flashed after this was added can be decoded.
 
 To check the capture, enable the disabled-by-default `JBD Test Panic (abort)`, `JBD Test Panic (fault)` or `JBD Test Watchdog (block loop)` entity in Home Assistant and press it. The device resets on purpose (the watchdog test blocks the main loop for 40 s, so the relay and BMS polling stop). Disable the entity again afterwards.
+
+Two more tests, also disabled by default: `JBD Test Watchdog (sampler only)` (blocks the loop for 15 s;
+`JBD Last Watchdog` must say `stalled 15s ... no watchdog interrupt`) and
+`JBD Test Watchdog (freeze CPUs)` (both CPUs stop with all interrupts masked; reset reason
+`interrupt watchdog`, `JBD Last Panic` stays `n/a`, `JBD Last Watchdog` says
+`CPU0 stopped 100ms before CPU1 (task ipc0); ...`). Both reboot the device, so the relay drops out.
 
 ## Important Topics
 

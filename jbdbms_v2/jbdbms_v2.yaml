@@ -55,6 +55,11 @@ esphome:
           id(wdt_loop_trace).publish_state(wdt_forensics::loop_trace());
           id(wdt_bt_host).publish_state(wdt_forensics::task_traces(1, 2));
           id(wdt_bt_hci).publish_state(wdt_forensics::task_traces(3, 4));
+          id(wdt_cpu0).publish_state(wdt_forensics::core_trace(0));
+          id(wdt_cpu1).publish_state(wdt_forensics::core_trace(1));
+          // Only after the previous records are read: the stall sampler and the per-CPU
+          // freeze recorder overwrite them.
+          wdt_forensics::start_recorder();
       # Report where the last panic happened (exception/abort/any watchdog): reason,
       # crashed core, PC, backtrace addresses. See panic_capture.h for how to decode.
       - lambda: |-
@@ -104,6 +109,13 @@ esp32:
     
 ota:
   - platform: esphome
+    # The freeze recorder runs in the tick interrupt; take it out while flash is rewritten,
+    # so that a fault in it could never block the update that fixes it.
+    on_begin:
+      - lambda: 'wdt_forensics::stop_freeze_recorder();'
+    on_error:
+      - then:
+          - lambda: 'wdt_forensics::start_freeze_recorder();'
 
 # 1. Connection settings
 wifi:
@@ -543,6 +555,12 @@ interval:
     then:
       - lambda: 'wdt_forensics::refresh_tasks();'
 
+  # Proof that the main loop is running: the sampler in wdt_forensics.h records a loop that
+  # stops doing this, including when the watchdog interrupt never fires.
+  - interval: 1s
+    then:
+      - lambda: 'wdt_forensics::loop_beat();'
+
   # Refresh the OLED once a second, but only while it is lit (see display block).
   - interval: 1s
     then:
@@ -615,6 +633,32 @@ button:
       - lambda: |-
           wdt_forensics::refresh_tasks();
           esphome::delay(40000);
+
+    # Checks the stall sampler, which only matters when the task watchdog interrupt does not
+    # run. Blocks the loop for 15 s, then restarts as if it were a task-watchdog reset. After
+    # it "JBD Last Watchdog" must read "<component> (stalled 15s ... no watchdog interrupt)".
+  - platform: template
+    name: "JBD Test Watchdog (sampler only)"
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: "mdi:bug-outline"
+    on_press:
+      - lambda: |-
+          wdt_forensics::refresh_tasks();
+          esphome::delay(15000);
+          wdt_forensics::restart_as_watchdog();
+
+    # Checks the freeze recorder: both CPUs stop with every interrupt masked, so the interrupt
+    # watchdog resets the chip with no panic report. After it the reset reason is "interrupt
+    # watchdog", "JBD Last Watchdog" reads "CPU0 stopped 100ms before CPU1 (task ipc0); ..."
+    # and "JBD Last Watchdog CPU1" decodes to freeze_this_cpu / test_freeze_cpus.
+  - platform: template
+    name: "JBD Test Watchdog (freeze CPUs)"
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: "mdi:bug-outline"
+    on_press:
+      - lambda: 'wdt_forensics::test_freeze_cpus();'
 
 # 6. CONTROL (Switches)
 switch:
@@ -754,8 +798,9 @@ text_sensor:
   - platform: debug
     reset_reason:
       name: "JBD Reset Reason"
-  # Component the main loop was running when the task watchdog fired, with the
-  # uptime at that moment. "n/a" when the last reset was not a task watchdog.
+  # Summary of the last watchdog reset, "n/a" after any other reset. Task watchdog: the
+  # component the main loop was running and the uptime. Interrupt watchdog: which CPU
+  # stopped first, its task and the loop's component. All forms: see wdt_forensics.h.
   - platform: template
     name: "JBD Last Watchdog"
     id: wdt_last_report
@@ -783,6 +828,19 @@ text_sensor:
     id: wdt_bt_hci
     entity_category: diagnostic
     icon: "mdi:bluetooth"
+  # What each CPU ran at its last tick before a watchdog reset (task, PC and callers), from
+  # the freeze recorder; the only evidence of an interrupt watchdog that left no panic report.
+  # Decode with tools/decode_panic.py.
+  - platform: template
+    name: "JBD Last Watchdog CPU0"
+    id: wdt_cpu0
+    entity_category: diagnostic
+    icon: "mdi:chip"
+  - platform: template
+    name: "JBD Last Watchdog CPU1"
+    id: wdt_cpu1
+    entity_category: diagnostic
+    icon: "mdi:chip"
   # Where the last panic happened: reason (Fault/Abort/Task wdt/Interrupt wdt), crashed
   # core, PC, fault address and the id of the running ELF. "n/a" after a reset that was
   # not a panic.
