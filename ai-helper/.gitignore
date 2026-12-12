@@ -5,3 +5,4 @@
 /secrets.yaml
 /elf-archive/
 /dist/
+__pycache__/

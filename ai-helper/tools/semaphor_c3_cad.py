@@ -23,6 +23,13 @@ For each variant it writes into ai-helper/stl/ (NAME is the variant's name):
     NAME.FCStd                     the FreeCAD project (print parts + an assembly preview with the electronics)
     NAME - Sem Bottom.stl          the box, as printed (floor on the bed, open side up)
     NAME - Sem Top.stl             the lid, as printed (face on the bed, visors up)
+    NAME - Sem Clamp.stl           the hold-down post for the board, as printed (standing on its flat end)
+
+The board has no mounting holes, so a small post holds it: it stands on the board (on the chip, at the middle of
+the board) and is screwed to the lid from outside with one of the corner screws (Ø2.8 hole in the lid, Ø2.1 pilot
+hole in the post). Screw it to the lid first, then close the box: the post's flat end touches the board and the
+board can no longer rattle or lift. The post is CLAMP_PRELOAD longer than the gap, so closing the lid presses it
+on lightly (the 1 mm lid gives a little).
 
 All lengths are millimetres. Box coordinates: origin at the centre of the box in X/Y, Z = 0 on the inside of
 the floor, the floor is Z -2..0 and the walls end at Z = H (the lid closes the box at Z = H..H+1).
@@ -79,6 +86,14 @@ BOARD_X = CAV_L / 2 - BOARD_L / 2 - 0.1
 USB_PORT_Z = BOARD_PAD_H + BOARD_T + 1.6      # centre of the receptacle above the floor
 USB_CUT_W, USB_CUT_H = 12.4, 7.6              # room for the plug's overmould, not just the receptacle
 RIB_H = BOARD_PAD_H + BOARD_T + 1.5
+# The chip (an estimate: 7.0 x 6.4 x 1.0 mm, its middle CHIP_DX from the board's middle towards the antenna end) is
+# what the hold-down post stands on. If it is somewhere else on your board, change CHIP_DX/CHIP_H and run again.
+CHIP_DX, CHIP_L, CHIP_W, CHIP_H = -2.5, 7.0, 6.4, 1.0
+CLAMP_X = BOARD_X + CHIP_DX
+CLAMP_D = 6.0                # post diameter; its flat end is the bearing face
+CLAMP_BEAR_Z = BOARD_PAD_H + BOARD_T + CHIP_H # Z of the surface the post stands on
+CLAMP_PRELOAD = 0.1          # the printed post is this much longer than the gap (the lid flexes a hair)
+CLAMP_PILOT_DEPTH = 8.0      # pilot hole for the lid screw, from the post's top (never deeper than length - 2)
 
 # LED strip: flat, just behind the lid plate with the LEDs (1.6 mm bodies) poking into the windows. It lies on a bar
 # that rises from the floor between the holder bosses; its left tip rests on a small gusseted tab on the end wall.
@@ -176,6 +191,7 @@ def make_lid():
     for sx in (-1, 1):
         for sy in (-1, 1):
             lid = lid.cut(cyl(sx * SCREW_DX, sy * SCREW_DY, -PLATE - 1, 1, SCREW_LID_D))
+    lid = lid.cut(cyl(CLAMP_X, 0, -PLATE - 1, 1, SCREW_LID_D))          # the screw of the board's hold-down post
     return lid.removeSplitter()
 
 
@@ -235,12 +251,21 @@ def make_box():
     return body.removeSplitter()
 
 
+# --------------------------------------------------------------------------------------------- the hold-down post
+def make_clamp(length):
+    """As printed: standing on its flat bearing end (Z = 0), the pilot hole for the lid screw open at the top."""
+    post = cyl(0, 0, 0, length, CLAMP_D)
+    depth = min(CLAMP_PILOT_DEPTH, length - 2.0)
+    post = post.cut(cyl(0, 0, length - depth, length + 1, SCREW_PILOT_D))
+    return post.removeSplitter()
+
+
 # --------------------------------------------------------------------------------------------- reference parts
 def ref_board():
     pcb = box(BOARD_X - BOARD_L / 2, BOARD_X + BOARD_L / 2, -BOARD_W / 2, BOARD_W / 2, BOARD_PAD_H, BOARD_PAD_H + BOARD_T)
     top = BOARD_PAD_H + BOARD_T
     usb = box(BOARD_X + BOARD_L / 2 - 7.3, BOARD_X + BOARD_L / 2 + 0.3, -4.47, 4.47, top, top + 3.2)
-    chip = box(BOARD_X - 6.0, BOARD_X + 1.0, -3.2, 3.2, top, top + 1.0)
+    chip = box(BOARD_X + CHIP_DX - CHIP_L / 2, BOARD_X + CHIP_DX + CHIP_L / 2, -CHIP_W / 2, CHIP_W / 2, top, top + CHIP_H)
     return fuse_all([pcb, usb, chip])
 
 
@@ -289,9 +314,18 @@ def build():
     }
     bar_support = min(1.0, (min(BAR_X1, STRIP_X1) - (LED_X[-1] - 2.5)) / 5.0)   # share of the 3rd LED body on the bar
 
+    # Hold-down post: its flat end stands on the board at CLAMP_BEAR_Z and its top is on the lid's inner face (Z = H).
+    # Checked at the nominal length (just touching); the printed post is CLAMP_PRELOAD longer.
+    clamp_len = H - CLAMP_BEAR_Z
+    clamp_print = make_clamp(clamp_len + CLAMP_PRELOAD)
+    clamp_placed = make_clamp(clamp_len)
+    clamp_placed.translate(Vector(CLAMP_X, 0, CLAMP_BEAR_Z))
+    under = board.common(cyl(CLAMP_X, 0, BOARD_PAD_H, H, CLAMP_D))            # what is under the post's flat end
+    bear_z = under.BoundBox.ZMax if under.Volume > 0 else float("nan")
+
     if MIRROR:                                          # everything was built with the USB-C at +X
-        lid, body, board, strip, buzzer = [s.mirror(Vector(0, 0, 0), Vector(1, 0, 0))
-                                           for s in (lid, body, board, strip, buzzer)]
+        lid, body, board, strip, buzzer, clamp_placed = [s.mirror(Vector(0, 0, 0), Vector(1, 0, 0))
+                                                         for s in (lid, body, board, strip, buzzer, clamp_placed)]
     lid_placed = lid_in_place(lid)
 
     checks = {
@@ -304,13 +338,20 @@ def build():
         "lid     x board": overlap(lid_placed, board),
         "board   x strip": overlap(board, strip),
         "board   x buzzer": overlap(board, buzzer),
+        "clamp   x box": overlap(clamp_placed, body),
+        "clamp   x lid": overlap(clamp_placed, lid_placed),
+        "clamp   x board": overlap(clamp_placed, board),
+        "clamp   x strip": overlap(clamp_placed, strip),
+        "clamp   x buzzer": overlap(clamp_placed, buzzer),
     }
     checks.update(install)
     checks["3rd LED on the bar (share)"] = bar_support
-    return lid, body, board, strip, buzzer, lid_placed, checks
+    checks["clamp stands on Z (want %.1f)" % CLAMP_BEAR_Z] = bear_z
+    checks["clamp length printed (mm)"] = clamp_len + CLAMP_PRELOAD
+    return lid, body, board, strip, buzzer, lid_placed, checks, clamp_print, clamp_placed
 
 
-def save(name, lid, body, board, strip, buzzer, lid_placed):
+def save(name, lid, body, board, strip, buzzer, lid_placed, clamp_print, clamp_placed):
     os.makedirs(OUT, exist_ok=True)
     doc = FreeCAD.newDocument("SemaphorC3")
     doc.Label = name
@@ -331,6 +372,7 @@ def save(name, lid, body, board, strip, buzzer, lid_placed):
     gp.Label = "Print parts (as printed)"
     add("PrintBottom", "Sem Bottom (as printed)", body, gp).Placement = Placement(Vector(0, -45, 0), Rotation())
     add("PrintTop", "Sem Top (as printed)", lid, gp).Placement = Placement(Vector(0, -80, 0), Rotation())
+    add("PrintClamp", "Sem Clamp (as printed)", clamp_print, gp).Placement = Placement(Vector(0, -105, 0), Rotation())
     g = doc.addObject("App::DocumentObjectGroup", "Assembly")
     g.Label = "Assembly preview (not printed)"
     add("AsmBox", "Box", body, g)
@@ -338,6 +380,7 @@ def save(name, lid, body, board, strip, buzzer, lid_placed):
     add("RefBoard", "ESP32-C3 SuperMini (reference)", board, g)
     add("RefStrip", "WS2812 strip, 3 LEDs (reference)", strip, g)
     add("RefBuzzer", "Passive buzzer 12 mm (reference)", buzzer, g)
+    add("AsmClamp", "Board hold-down post (screwed to the lid)", clamp_placed, g)
     doc.recompute()
     fcstd = os.path.join(OUT, name + ".FCStd")
     if os.path.exists(fcstd):
@@ -346,7 +389,8 @@ def save(name, lid, body, board, strip, buzzer, lid_placed):
 
     written = [fcstd]
     if MeshPart is not None:
-        for fname, shape in ((name + " - Sem Bottom.stl", body), (name + " - Sem Top.stl", lid)):
+        for fname, shape in ((name + " - Sem Bottom.stl", body), (name + " - Sem Top.stl", lid),
+                             (name + " - Sem Clamp.stl", clamp_print)):
             mesh = MeshPart.meshFromShape(Shape=shape, LinearDeflection=0.03, AngularDeflection=0.25, Relative=False)
             path = os.path.join(OUT, fname)
             mesh.write(path)
@@ -360,17 +404,17 @@ def main():
     for v in VARIANTS:
         configure(v)
         print("=== %s (depth %.0f + floor %.0f, USB-C on the %s)" % (v["name"], H, FLOOR, "left" if MIRROR else "right"))
-        lid, body, board, strip, buzzer, lid_placed, checks = build()
-        for part, shape in (("box", body), ("lid", lid)):
+        lid, body, board, strip, buzzer, lid_placed, checks, clamp_print, clamp_placed = build()
+        for part, shape in (("box", body), ("lid", lid), ("clamp", clamp_print)):
             bb = shape.BoundBox
             print("%-4s valid=%s solids=%d volume=%.0f mm3  size %.2f x %.2f x %.2f  z %.2f..%.2f" % (
                 part, shape.isValid(), len(shape.Solids), shape.Volume, bb.XLength, bb.YLength, bb.ZLength, bb.ZMin, bb.ZMax))
         print("overlaps (mm3, 0 = no collision):")
         for k, val in checks.items():
             print("  %-18s %.3f" % (k, val))
-        for p in save(v["name"], lid, body, board, strip, buzzer, lid_placed):
+        for p in save(v["name"], lid, body, board, strip, buzzer, lid_placed, clamp_print, clamp_placed):
             print("wrote", p)
-        results.append((v["name"], lid, body, board, strip, buzzer, lid_placed))
+        results.append((v["name"], lid, body, board, strip, buzzer, lid_placed, clamp_print))
     return results
 
 
