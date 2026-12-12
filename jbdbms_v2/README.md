@@ -48,7 +48,7 @@ Kept in step with `jkbms_v2` (same ESP32 + BLE + WiFi + MQTT load, same crash hi
 - API `reboot_timeout: 5min`; MQTT `reboot_timeout: 0s`, `keepalive: 30s`, `discovery: false` (the discovery JSON for every entity ran jkbms_v2 out of heap; HA uses the native API).
 - BLE tracker: `software_coexistence: false`. Scanning stays **passive** here (`active: false`, a deliberate JBD choice that reduces radio airtime); jkbms_v2 uses active scanning.
 - Task watchdog 30 s (`CONFIG_ESP_TASK_WDT_TIMEOUT_S`), main loop task stack at the default 8192 B.
-- Memory limits (heap is the bottleneck here, unlike `jkbms_v2` these are set): WiFi buffers 6 static RX / 16 dynamic RX / 16 dynamic TX, API `max_connections: 3` and `max_send_queue: 4`, `esp32_ble: max_connections: 1`.
+- Memory limits (heap is the bottleneck here; `jkbms_v2` uses even fewer WiFi buffers): WiFi buffers 6 static RX / 16 dynamic RX / 16 dynamic TX, API `max_connections: 3` and `max_send_queue: 4`, `esp32_ble: max_connections: 1`.
 - Judge memory by `JBD Heap Usable Free` / `JBD Heap Usable Min Free`. `JBD Heap Free`, `Min Free`, `Largest Block` and `Fragmentation` also count ~23 KB of spare IRAM that `new`/`malloc` cannot use. Before these limits, out-of-memory aborts happened while the API listed entities to a client, with `Min Free` still showing 24-29 KB.
 
 ## Crash Diagnostics (no serial access)
@@ -64,12 +64,12 @@ If the unit has no COM access, resets are diagnosed from Home Assistant. Same en
     stall sampler caught it instead. `unknown (no record; loop ran until ..., system until ...)` means
     neither saw anything: about equal numbers = everything stopped at once (look at power first).
   - Interrupt watchdog: `CPU0 stopped 300ms before CPU1 (task X); loop in <component>, uptime Ns`, or
-    `both CPUs stopped together (...)`. `flash busy` means a flash write was in progress.
+    `both CPUs stopped together (...)`. `flash busy` means a flash write was in progress. A restart the firmware asked for (OTA, restart button) can end as an RTC watchdog reset; it is not reported here, and `Reset Reason` still says `Reboot request from ...`.
 - `JBD Last Watchdog CPU0` / `CPU1`: what each CPU ran at its last tick (1 ms) before any watchdog
   reset: `elf=<id> uptime 12.345s task <name>: 0x... 0x...`. This is the only evidence when an interrupt
   watchdog leaves `Last Panic` at `n/a`. It shows what led into the freeze, at most 1 ms before it, not
   necessarily the instruction that hung.
-- `JBD Last Panic` / `JBD Last Panic Backtrace`: reason, crashed core, PC, fault address, ELF id (`elf=<id>`) and code addresses of the last panic. ESPHome's built-in crash handler stores it; `panic_capture.h` replays it at boot through `logger: on_message` and publishes it. Never add `--wrap=esp_panic_handler` or define `__wrap_esp_panic_handler`: ESPHome already does, and the link fails.
+- `JBD Last Panic` / `JBD Last Panic Backtrace`: reason, crashed core, PC, fault address, ELF id (`elf=<id>`) and code addresses of the last panic. ESPHome's built-in crash handler stores it; `panic_capture.h` replays it at boot through `logger: on_message` and publishes it. Never add `--wrap=esp_panic_handler` or define `__wrap_esp_panic_handler`: ESPHome already does, and the link fails. A crash record that outlived an update shows `other-build` and `running now: <id>` instead of `elf=`, because it does not carry the id of the build that crashed: take `elf=` from its first report in Home Assistant history and pass that file to `decode_panic.py` with `--elf`.
 
 Every build copies its ELF to `elf-archive/` (git-ignored, newest 20 kept) through the `elf_archive/` local ESP-IDF component, because a panic can only be decoded with the ELF of the build that was running. Paste the text of both panic sensors:
 

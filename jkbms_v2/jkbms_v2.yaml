@@ -88,9 +88,8 @@ esp32:
         # This unit is an ESP32 rev3.0 (see "ESP32 Chip" in the boot log). Don't raise it:
         # an image needing a newer chip is refused by OTA ("Finishing update failed").
         minimum_chip_revision: "3.0"
-        # Main loop task stack (default 8192). Measured free was ~5 KB, so this is
-        # extra headroom for deep lambda/BLE/MQTT call chains; it is taken from heap.
-        loop_task_stack_size: 12288
+        # The main loop task stack stays at the default 8192 B: it was 12288, of which only
+        # ~3 KB were ever used ("BMS Loop Stack Free"), and it is taken from the heap.
         # Both suggested by the device itself at boot (2026.10): flash vendor driver is
         # GigaDevice, and the running bootloader already supports SRAM1 as IRAM (+40 KB).
         # sram1_as_iram needs that bootloader: don't copy it to a unit that doesn't print the hint.
@@ -105,8 +104,14 @@ esp32:
         path: ../../../../elf_archive
     sdkconfig_options:
         # Add headroom for occasional heavy loop iterations under RF/network bursts.
-        CONFIG_ESP_TASK_WDT_TIMEOUT_S: "30"        
-    
+        CONFIG_ESP_TASK_WDT_TIMEOUT_S: "30"
+        # Few WiFi buffers to save heap (defaults 10 / 32 / 32). This unit ran out of heap in
+        # the Bluetooth stack, and still got down to 1.6 KB with 6 / 16 / 16. Static RX buffers
+        # (~1.6 KB each) are allocated at start; the dynamic limits cap a traffic burst.
+        CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM: "4"
+        CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM: "8"
+        CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM: "8"
+
 ota:
   - platform: esphome
     # The freeze recorder runs in the tick interrupt; take it out while flash is rewritten,
@@ -142,7 +147,10 @@ captive_portal:
   #port: 80
 
 api: #For Home Assistant
-  reboot_timeout: 5min  
+  reboot_timeout: 5min
+  # Bound what API clients can hold in heap (defaults: 5 clients, 8 queued packets each).
+  max_connections: 3
+  max_send_queue: 4
 
 # MQTT configuration (fill in your broker details)
 mqtt:    
@@ -181,6 +189,10 @@ logger:
       - lambda: 'panic_capture::on_log(tag, message);'
 
 # 2. Bluetooth settings
+esp32_ble:
+  # There is one BLE device (the BMS); the default reserves memory for 3 connections.
+  max_connections: 1
+
 esp32_ble_tracker:
   scan_parameters:
     active: true
@@ -403,6 +415,23 @@ sensor:
     accuracy_decimals: 0
     update_interval: 30s
     lambda: return (float) uxTaskGetStackHighWaterMark(nullptr);
+
+  # Heap that new/malloc can really use. The debug "Heap Free" / "Min Free" sensors above
+  # also count spare IRAM that new/malloc cannot use, so they read too high.
+  - platform: template
+    name: "BMS Heap Usable Free"
+    entity_category: diagnostic
+    unit_of_measurement: "B"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return (float) heap_caps_get_free_size(MALLOC_CAP_DEFAULT);
+  - platform: template
+    name: "BMS Heap Usable Min Free"   # lowest since boot
+    entity_category: diagnostic
+    unit_of_measurement: "B"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return (float) heap_caps_get_minimum_free_size(MALLOC_CAP_DEFAULT);
 
     # Wi-Fi signal level
   - platform: wifi_signal

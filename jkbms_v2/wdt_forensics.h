@@ -70,6 +70,7 @@ namespace wdt_forensics {
 constexpr uint32_t RECORD_MAGIC = 0x57444734;  // "WDG4"
 constexpr uint32_t BEAT_MAGIC = 0x42454154;    // "BEAT"
 constexpr uint32_t CORE_MAGIC = 0x434F5245;    // "CORE"
+constexpr uint32_t RESTART_MAGIC = 0x52535452; // "RSTR"
 constexpr uint32_t STALL_MS = 10000;           // the sampler records a main loop that has been silent this long
 constexpr int32_t STOPPED_FIRST_MS = 20;       // a CPU whose last tick is this much older than the other's stopped first
 constexpr size_t N_TASKS = 5;                  // loopTask + the Bluetooth host/controller tasks
@@ -134,6 +135,7 @@ static RTC_NOINIT_ATTR Record stall;   // from the sampler; a separate slot so t
 static RTC_NOINIT_ATTR Beat beat;
 static RTC_NOINIT_ATTR CoreSample core_sample[N_CORES];  // from tick_hook()
 static RTC_NOINIT_ATTR char loop_component[32];          // from tick_hook() on LOOP_CORE
+static RTC_NOINIT_ATTR uint32_t restart_requested;       // from on_restart()
 
 // Task handles, looked up from task context: the watchdog interrupt must not search the
 // task lists. nullptr while a task does not exist (Bluetooth off).
@@ -297,6 +299,12 @@ inline void stop_freeze_recorder() {
     esp_deregister_freertos_tick_hook_for_cpu(tick_hook, core);
   }
   recorder_running = false;
+  // The last samples are from this moment, not from whatever resets the chip later (an OTA
+  // takes many seconds). The delay lets a hook already running on the other CPU finish.
+  vTaskDelay(pdMS_TO_TICKS(2));
+  for (CoreSample &s : core_sample) {
+    s.magic = 0;
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -322,6 +330,10 @@ inline void loop_beat() {
   stall.magic = 0;
 }
 
+// esp_restart() runs this, so every restart the firmware asks for (OTA, restart button,
+// reboot_timeout), but no panic or watchdog reset.
+inline void on_restart() { restart_requested = RESTART_MAGIC; }
+
 // Starts the sampler and the freeze recorder. Call once from on_boot, after load_previous():
 // both overwrite the previous boot's records.
 inline void start_recorder() {
@@ -331,6 +343,9 @@ inline void start_recorder() {
   }
   beat.loop_ms = now_ms();
   beat.magic = BEAT_MAGIC;
+  if (esp_register_shutdown_handler(on_restart) != ESP_OK) {
+    ESP_LOGW("wdt_forensics", "No free shutdown handler: a restart may be reported as a watchdog reset");
+  }
   esp_timer_create_args_t args = {};
   args.callback = sampler_cb;
   args.name = "wdt_sample";
@@ -403,7 +418,12 @@ inline void load_previous() {
   prev_loop_component[sizeof(prev_loop_component) - 1] = '\0';
   const esp_reset_reason_t reason = esp_reset_reason();
   prev_was_task_wdt = reason == ESP_RST_TASK_WDT;
-  prev_was_watchdog = prev_was_task_wdt || reason == ESP_RST_INT_WDT || reason == ESP_RST_WDT;
+  // A requested restart can end as an RTC watchdog reset instead of a software one (ESPHome's
+  // debug component then still says "Reboot request from ..."). That is not a freeze.
+  const bool requested = restart_requested == RESTART_MAGIC;
+  restart_requested = 0;
+  prev_was_watchdog =
+      prev_was_task_wdt || reason == ESP_RST_INT_WDT || (reason == ESP_RST_WDT && !requested);
 }
 
 // Why the task stacks of the last task-watchdog reset cannot be shown, or nullptr if they can.

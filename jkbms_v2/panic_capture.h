@@ -41,6 +41,7 @@ inline std::string g_backtrace = "n/a";
 // Collected from the replayed log lines (only while load_previous() runs).
 inline bool g_collecting = false;
 inline bool g_other_core = false;
+inline bool g_other_build = false;  // the record is from a build other than the running one
 inline std::string g_report;
 inline std::string g_bt_crashed;
 inline std::string g_bt_other;
@@ -111,7 +112,8 @@ inline void on_log(const char *tag, const char *message) {
       starts_with(message, "pc:") || starts_with(message, "EXCVADDR:") || starts_with(message, "excvaddr:")) {
     append_part(g_report, message, " | ");
   } else if (starts_with(message, "Captured by a different")) {
-    append_part(g_report, "other-build (addresses belong to that ELF)", " | ");
+    g_other_build = true;
+    append_part(g_report, "other-build (elf id: see HA history)", " | ");
   } else if (starts_with(message, "Other core (") || starts_with(message, "other core (")) {
     g_other_core = true;  // the BT lines that follow are the second core's stack
   } else if ((starts_with(message, "BT") || starts_with(message, "bt")) && message[2] >= '0' && message[2] <= '9') {
@@ -139,6 +141,7 @@ inline void load_previous() {
   g_bt_crashed.clear();
   g_bt_other.clear();
   g_other_core = false;
+  g_other_build = false;
   g_lines = 0;
   g_first_line.clear();
 #ifdef USE_ESP32_CRASH_HANDLER
@@ -157,10 +160,12 @@ inline void load_previous() {
     snprintf(diag, sizeof(diag), "crash data present but not readable (n=%d first=%s)", g_lines, g_first_line.c_str());
     g_report = diag;
   }
-  // The ELF id of the running build: it must match the ELF you decode with.
+  // "elf=" names the ELF to decode with: the running build's, if that build recorded the crash.
+  // A record that outlived an update does not carry the id of its build, so don't write
+  // "elf=" then: decode_panic.py would pick the running ELF and name the wrong functions.
   char elf[9] = "";
   esp_app_get_elf_sha256(elf, sizeof(elf));
-  g_report += " | elf=";
+  g_report += g_other_build ? " | running now: " : " | elf=";
   g_report += elf;
   clamp(g_report);
   g_summary = g_report;
