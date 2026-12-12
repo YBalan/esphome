@@ -91,11 +91,12 @@ esp32:
         # is taken from the heap, which is the scarce resource here (see below).
         # Flash vendor driver, suggested by the device itself at boot (2026.10): GigaDevice.
         flash_chip: gd
-        # sram1_as_iram was removed (Nov 26): it hands ~40 KB of SRAM1 (bootloader DRAM) to
-        # IRAM, but this build leaves 64 KB of IRAM unused and the heap is the bottleneck:
-        # an out-of-memory abort in the API entity-list burst (operator new -> vector growth
-        # in APIConnection::schedule_message_, elf=b53081b6) with Heap Min Free ~24 KB.
-        # Do not re-enable unless the link fails on IRAM overflow.
+        # Heap is the bottleneck: two out-of-memory aborts while the API listed entities
+        # (operator new -> vector growth in APIConnection::schedule_message_, elf=b53081b6
+        # and 6e4bfc4b). "JBD Heap Free" / "Min Free" overstate what is usable by ~23 KB of
+        # spare IRAM that new/malloc cannot use: judge by the "JBD Heap Usable *" sensors.
+        # sram1_as_iram stays unset: removing it (Nov 26) freed no heap, and the build does
+        # not need the extra IRAM.
     # Post-build hook: after every link the firmware ELF is copied to elf-archive/ as
     # firmware-<date>-<id>.elf, <id> being the "elf=" value of "JBD Last Panic". A panic can
     # only be decoded with the ELF of the build that was running; see elf_archive/.
@@ -106,7 +107,12 @@ esp32:
     sdkconfig_options:
       # Add headroom for occasional heavy loop iterations under RF/network bursts.
       CONFIG_ESP_TASK_WDT_TIMEOUT_S: "30"
-    
+      # Fewer WiFi buffers to save heap (defaults 10 / 32 / 32). Static RX buffers
+      # (~1.6 KB each) are allocated at start; the dynamic limits cap a traffic burst.
+      CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM: "6"
+      CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM: "16"
+      CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM: "16"
+
 ota:
   - platform: esphome
     # The freeze recorder runs in the tick interrupt; take it out while flash is rewritten,
@@ -143,6 +149,9 @@ captive_portal:
 
 api: #For Home Assistant
   reboot_timeout: 5min
+  # Bound what API clients can hold in heap (defaults: 5 clients, 8 queued packets each).
+  max_connections: 3
+  max_send_queue: 4
 
 # MQTT configuration
 mqtt:    
@@ -183,6 +192,10 @@ logger:
       - lambda: 'panic_capture::on_log(tag, message);'
 
 # 2. Bluetooth settings
+esp32_ble:
+  # There is one BLE device (the BMS); the default reserves memory for 3 connections.
+  max_connections: 1
+
 esp32_ble_tracker:
   scan_parameters:
     # Passive scanning improves WiFi coexistence and reduces MQTT/API stalls.
@@ -401,6 +414,23 @@ sensor:
     accuracy_decimals: 0
     update_interval: 30s
     lambda: return (float) uxTaskGetStackHighWaterMark(nullptr);
+
+  # Heap that new/malloc can really use. The debug "Heap Free" / "Min Free" sensors above
+  # also count ~23 KB of spare IRAM, so they look healthy when the heap is nearly gone.
+  - platform: template
+    name: "JBD Heap Usable Free"
+    entity_category: diagnostic
+    unit_of_measurement: "B"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return (float) heap_caps_get_free_size(MALLOC_CAP_DEFAULT);
+  - platform: template
+    name: "JBD Heap Usable Min Free"   # lowest since boot
+    entity_category: diagnostic
+    unit_of_measurement: "B"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return (float) heap_caps_get_minimum_free_size(MALLOC_CAP_DEFAULT);
 
   # Wi-Fi signal level
   - platform: wifi_signal

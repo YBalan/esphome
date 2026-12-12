@@ -47,7 +47,9 @@ Kept in step with `jkbms_v2` (same ESP32 + BLE + WiFi + MQTT load, same crash hi
 - WiFi: `power_save_mode: NONE`, `reboot_timeout: 0s`, `post_connect_roaming: false` (roam scans share the 2.4 GHz radio with BLE and cause multi-second BLE stalls).
 - API `reboot_timeout: 5min`; MQTT `reboot_timeout: 0s`, `keepalive: 30s`, `discovery: false` (the discovery JSON for every entity ran jkbms_v2 out of heap; HA uses the native API).
 - BLE tracker: `software_coexistence: false`. Scanning stays **passive** here (`active: false`, a deliberate JBD choice that reduces radio airtime); jkbms_v2 uses active scanning.
-- Task watchdog 30 s (`CONFIG_ESP_TASK_WDT_TIMEOUT_S`), main loop task stack 12288 B (`loop_task_stack_size`).
+- Task watchdog 30 s (`CONFIG_ESP_TASK_WDT_TIMEOUT_S`), main loop task stack at the default 8192 B.
+- Memory limits (heap is the bottleneck here, unlike `jkbms_v2` these are set): WiFi buffers 6 static RX / 16 dynamic RX / 16 dynamic TX, API `max_connections: 3` and `max_send_queue: 4`, `esp32_ble: max_connections: 1`.
+- Judge memory by `JBD Heap Usable Free` / `JBD Heap Usable Min Free`. `JBD Heap Free`, `Min Free`, `Largest Block` and `Fragmentation` also count ~23 KB of spare IRAM that `new`/`malloc` cannot use. Before these limits, out-of-memory aborts happened while the API listed entities to a client, with `Min Free` still showing 24-29 KB.
 
 ## Crash Diagnostics (no serial access)
 
