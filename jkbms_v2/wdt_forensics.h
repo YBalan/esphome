@@ -43,6 +43,9 @@
 //    its sample is at most one tick older than the freeze. It shows what led into the freeze,
 //    not necessarily the instruction that hung.
 //
+// 2 and 3 run all the time, so set_recording() starts and stops them (the "Diagnostics" switch
+// in the YAML). 1 costs nothing until a watchdog fires and always records.
+//
 // Decode the addresses with decode_panic.py: the texts start with the elf= id, so the right
 // ELF is picked from elf-archive/.
 //
@@ -71,6 +74,7 @@ constexpr uint32_t RECORD_MAGIC = 0x57444734;  // "WDG4"
 constexpr uint32_t BEAT_MAGIC = 0x42454154;    // "BEAT"
 constexpr uint32_t CORE_MAGIC = 0x434F5245;    // "CORE"
 constexpr uint32_t RESTART_MAGIC = 0x52535452; // "RSTR"
+constexpr uint32_t RECORDING_MAGIC = 0x52454344;  // "RECD"
 constexpr uint32_t STALL_MS = 10000;           // the sampler records a main loop that has been silent this long
 constexpr int32_t STOPPED_FIRST_MS = 20;       // a CPU whose last tick is this much older than the other's stopped first
 constexpr size_t N_TASKS = 5;                  // loopTask + the Bluetooth host/controller tasks
@@ -136,6 +140,7 @@ static RTC_NOINIT_ATTR Beat beat;
 static RTC_NOINIT_ATTR CoreSample core_sample[N_CORES];  // from tick_hook()
 static RTC_NOINIT_ATTR char loop_component[32];          // from tick_hook() on LOOP_CORE
 static RTC_NOINIT_ATTR uint32_t restart_requested;       // from on_restart()
+static RTC_NOINIT_ATTR uint32_t recording_flag;          // from set_recording()
 
 // Task handles, looked up from task context: the watchdog interrupt must not search the
 // task lists. nullptr while a task does not exist (Bluetooth off).
@@ -334,13 +339,37 @@ inline void loop_beat() {
 // reboot_timeout), but no panic or watchdog reset.
 inline void on_restart() { restart_requested = RESTART_MAGIC; }
 
-// Starts the sampler and the freeze recorder. Call once from on_boot, after load_previous():
-// both overwrite the previous boot's records.
-inline void start_recorder() {
-  static esp_timer_handle_t timer = nullptr;
-  if (timer != nullptr) {
+inline bool recorder_ready = false;  // set by init_recorder()
+inline esp_timer_handle_t sampler_timer = nullptr;
+
+// Starts or stops the stall sampler and the freeze recorder. Ignored before init_recorder(): the
+// previous boot's records are not read yet, and recording would overwrite them.
+inline void set_recording(bool on) {
+  if (!recorder_ready) {
     return;
   }
+  recording_flag = on ? RECORDING_MAGIC : 0;
+  if (on) {
+    if (sampler_timer != nullptr && !esp_timer_is_active(sampler_timer)) {
+      beat.loop_ms = now_ms();
+      esp_timer_start_periodic(sampler_timer, 1000000);
+    }
+    start_freeze_recorder();
+  } else {
+    if (sampler_timer != nullptr && esp_timer_is_active(sampler_timer)) {
+      esp_timer_stop(sampler_timer);
+    }
+    stop_freeze_recorder();
+    stall.magic = 0;
+  }
+}
+
+// Call once from on_boot, after load_previous(). Records nothing until set_recording(true).
+inline void init_recorder() {
+  if (recorder_ready) {
+    return;
+  }
+  recorder_ready = true;
   beat.loop_ms = now_ms();
   beat.magic = BEAT_MAGIC;
   if (esp_register_shutdown_handler(on_restart) != ESP_OK) {
@@ -350,10 +379,9 @@ inline void start_recorder() {
   args.callback = sampler_cb;
   args.name = "wdt_sample";
   args.dispatch_method = ESP_TIMER_TASK;
-  if (esp_timer_create(&args, &timer) == ESP_OK) {
-    esp_timer_start_periodic(timer, 1000000);
+  if (esp_timer_create(&args, &sampler_timer) != ESP_OK) {
+    sampler_timer = nullptr;
   }
-  start_freeze_recorder();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -394,6 +422,7 @@ inline CoreSample prev_core[N_CORES];
 inline char prev_loop_component[sizeof(loop_component)];
 inline bool prev_was_task_wdt = false;
 inline bool prev_was_watchdog = false;  // task, interrupt or RTC watchdog
+inline bool prev_recording = false;     // the sampler and freeze recorder were on
 
 // Call once from on_boot: copies the records and consumes them so they are reported once. The
 // interrupt's record wins over the sampler's: it is the one taken at the moment of the watchdog.
@@ -422,6 +451,8 @@ inline void load_previous() {
   // debug component then still says "Reboot request from ..."). That is not a freeze.
   const bool requested = restart_requested == RESTART_MAGIC;
   restart_requested = 0;
+  prev_recording = recording_flag == RECORDING_MAGIC;
+  recording_flag = 0;
   prev_was_watchdog =
       prev_was_task_wdt || reason == ESP_RST_INT_WDT || (reason == ESP_RST_WDT && !requested);
 }
@@ -463,12 +494,17 @@ inline void clamp(std::string &s) {
   }
 }
 
+// For a report that has no data.
+inline const char *no_record() {
+  return prev_recording ? "unknown (no record)" : "not recorded (diagnostics were off)";
+}
+
 // Which CPU stopped first, from the two last ticks.
 inline std::string freeze_summary() {
   const CoreSample &c0 = prev_core[0];
   const CoreSample &c1 = prev_core[1];
   if (c0.magic != CORE_MAGIC || c1.magic != CORE_MAGIC) {
-    return "unknown (no record)";
+    return no_record();
   }
   const int32_t lead_ms = static_cast<int32_t>((c1.tick_us - c0.tick_us) / 1000);  // > 0: CPU0 stopped first
   const uint32_t uptime_s = static_cast<uint32_t>((lead_ms > 0 ? c1.tick_us : c0.tick_us) / 1000000);
@@ -515,8 +551,8 @@ inline std::string last_report() {
     }
     return std::string(buf);
   }
-  if (prev_beat.magic != BEAT_MAGIC) {
-    return "unknown (no record)";
+  if (!prev_recording || prev_beat.magic != BEAT_MAGIC) {
+    return no_record();
   }
   uint32_t system_s = 0;
   for (const CoreSample &c : prev_core) {
@@ -581,7 +617,7 @@ inline std::string core_trace(size_t core) {
   }
   const CoreSample &c = prev_core[core];
   if (c.magic != CORE_MAGIC) {
-    return "unknown (no record)";
+    return no_record();
   }
   char elf[9] = "";
   esp_app_get_elf_sha256(elf, sizeof(elf));

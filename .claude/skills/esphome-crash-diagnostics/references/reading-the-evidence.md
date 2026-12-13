@@ -1,6 +1,6 @@
 # Reading the evidence
 
-Contents: reset-reason strings · graph signatures · what `Last Watchdog` tells you ·
+Contents: reset-reason strings · graph signatures · what `Last Watchdog` tells you · false alarms ·
 known culprits · fixes · when the data is not enough.
 
 ## 1. Reset-reason strings (ESPHome `debug` text sensor)
@@ -20,16 +20,26 @@ The strings come from `RESET_REASONS[]` in `esphome/components/debug/debug_esp32
 `Reboot request from X` is a *symptom* of ESPHome's own safety nets, not a cause. Ask what
 made X give up (a stalled loop, lost connectivity) rather than fixing X.
 
-## 2. Graph signatures (24 h history of the Layer 1 sensors)
+## 2. Graph signatures (24 h history of the diagnostic sensors)
 | what the graph shows | reading |
 |---|---|
-| `Heap Free` and `Heap Min Free` flat, stack flat | not memory exhaustion: suspect a stalled loop (watchdog) or hardware |
-| `Heap Min Free` falls step by step across resets, uptime sawtooth | leak or growth; out-of-memory aborts show as `exception/panic` |
-| `Heap Largest Block` collapses while `Heap Free` stays high | fragmentation; large allocations (JSON, strings, TLS, big buffers) fail first |
+| `Heap Usable Free` and `Min Free` flat and well above 10 KB, stack flat | not memory exhaustion: suspect a stalled loop (watchdog) or hardware |
+| `Heap Usable Min Free` under ~10 KB | little margin: any burst (API client connecting, Bluetooth traffic) can abort |
+| `Heap Usable Free` falls step by step, uptime sawtooth | leak or growth; out-of-memory aborts show as `exception/panic` |
 | `Loop Stack Free` under ~500 B | main-task stack overflow; look for big locals, deep lambdas, `std::string` in loops |
 | `Loop Max Time` spikes over 10 s before a reset | a blocking call (network publish, DNS, flash write, BLE call) |
 | uptime resets at irregular intervals | event-driven fault, not a fixed timer (a fixed period suggests a counter overflow or scheduled job) |
 | resets cluster after a state change (relay, charging, WiFi drop) | correlate with that entity's history |
+
+The `debug` component's own heap sensors (Free, Min Free, Largest Block) also count spare IRAM that
+`new`/`malloc` cannot use, about 23 KB on an ESP32: a device showing 24 KB there can have 1 KB.
+That is why the package does not add them.
+
+With the `Diagnostics` switch off, `Reset Reason` is the only diagnostic published: the graph
+sensors and reports read `unknown`. After a crash, have the user turn it on to publish the previous
+boot's reports, before the next restart (which discards the watchdog report; the panic record lasts
+until an API log viewer reads it). `Heap Usable Min Free` and `Loop Stack Free` are lows since boot,
+so they are complete however late it is turned on. There is no history from the time it was off.
 
 Read at least two or three resets before concluding; one is an anecdote.
 
@@ -42,6 +52,23 @@ It shows `<component> (uptime Ns)` after a *task* watchdog reset.
 - `unknown (no record)` means the hook did not run: the watchdog was not the task watchdog
   after all, or RTC memory was lost (power cycle).
 - `n/a` after any other reset reason; that is expected.
+- After an **interrupt** (or RTC) watchdog the text comes from the freeze recorder:
+  `CPU0 stopped 300ms before CPU1 (task X); loop in <component>, uptime Ns`, or
+  `both CPUs stopped together (...)`. `Last Watchdog CPU0` / `CPU1` hold each CPU's last tick (1 ms)
+  before the freeze: decode them. It shows what led into the freeze, not necessarily what hung.
+  `flash busy` means a flash write was in progress.
+- `not recorded (diagnostics were off)`: the switch was off, so there is nothing to read. Turn it on
+  and wait for the next one.
+
+## 3a. False alarms
+Check these before chasing a report.
+- `Reset Reason` says `Reboot request from esphome.ota` (or a button) but `Last Watchdog` shows a
+  freeze: a requested restart can end as an RTC watchdog reset. Current `wdt_forensics.h` marks
+  requested restarts and ignores it; a build older than that reports one after an update. The sign is
+  `loop in esphome.ota`, and addresses that decode to nonsense with the running build.
+- A panic replayed after an update shows `other-build` and `running now: <id>`: an old crash, not a
+  new one. Its ELF is the one named `elf=` when it was first reported (HA history). It stays until a
+  power cycle or a client that subscribes to logs.
 
 ## 3b. Reading `Last Panic` and its backtrace
 `Last Panic` is ESPHome's crash-handler output on one line, e.g.
@@ -87,9 +114,8 @@ or `Reason: Fault - LoadProhibited (cause 28) | Crashed core: 0 | PC: ... | EXCV
   did not survive. A task listed as `none (<reason>)` has no stack: `task not found` = it did
   not exist when the handles were last resolved (every 10 s; e.g. Bluetooth not up yet in the
   first seconds after boot), `TCB unreadable` / `bad stack pointer` = the capture failed.
-  Do not read `task not found` as "Bluetooth was healthy".- `other-build` in the text means the crash was
-  recorded by a previous firmware (it survives the OTA reboot): its addresses belong to that
-  build's ELF, not the running one.
+  Do not read `task not found` as "Bluetooth was healthy".
+- `other-build` in the text: see 3a.
 - **`crash data present but not readable (n=N first=…)`** means the crash record exists
   (reset reason `exception/panic`) but the parser got nothing usable: `n=0` the logger hook
   never fired; `n>0` the lines arrived in a format `on_log()` does not know, and `first=`
@@ -98,7 +124,7 @@ or `Reason: Fault - LoadProhibited (cause 28) | Crashed core: 0 | PC: ... | EXCV
 - **A failed allocation** is an abort too: ESPHome has no exceptions, so `operator new`
   failing ends in `__wrap___cxa_allocate_exception` → `abort`. The frames below it name the
   code that wanted the memory; that is the *victim*, not necessarily the culprit. Compare
-  `Heap Free`, `Heap Largest Block` and `Heap Min Free` just before the reset.
+  `Heap Usable Free` and `Heap Usable Min Free` just before the reset.
 - **EXCVADDR** (faults only): the address being accessed. Near 0 means null pointer; a
   stack-like address means an overflow.
 - **core**: which CPU crashed. The task name is no longer recorded; infer it from the
@@ -119,6 +145,10 @@ or `Reason: Fault - LoadProhibited (cause 28) | Crashed core: 0 | PC: ... | EXCV
   built, not yet tested with a real panic.)
 
 ## 4. Known culprits seen in this repo
+- **Native API listing its entities** (`operator new` under `APIConnection::schedule_message_` /
+  `DeferredBatch`): out of memory when Home Assistant connects (`jbdbms_v2`).
+- **Bluetooth stack out of memory**: `Abort` with `__assert_func` <- `reassemble_and_dispatch`
+  (`packet_fragmenter.c`) <- `hci_...`: `osi_calloc` returned NULL and Bluedroid asserts (`jkbms_v2`).
 - **MQTT publishing on the main loop.** With `idf_send_async: false` (the ESP32 default)
   each publish runs in the loop and can block up to the 10 s network timeout, twice
   (one immediate retry). A dead or flapping broker produces `Last Watchdog = mqtt`.
@@ -149,8 +179,9 @@ or `Reason: Fault - LoadProhibited (cause 28) | Crashed core: 0 | PC: ... | EXCV
   components to a commit so a rebuild does not change the driver silently.
 
 ## 5. Interrupt watchdog notes
-`Last Watchdog` cannot see it, but panic capture can: the `Last Panic` reason is
-`Interrupt wdt` and the backtrace shows where the CPU was stuck. Typical causes: flash writes (NVS/`preferences`,
+Two cases. If the watchdog's own interrupt could run, `Last Panic` says `Interrupt wdt` and its
+backtrace shows where the CPU was stuck. If it could not, the chip resets with `Last Panic` = `n/a`
+and only the freeze recorder (switch on at the time, full package) has evidence: section 3. Typical causes: flash writes (NVS/`preferences`,
 OTA) while a high-rate ISR or the radio needs flash-resident code; long critical sections;
 a second core holding a spinlock. Mitigations: write preferences less often
 (`flash_write_interval`), keep ISRs in IRAM and short, avoid `delay()` in interrupts.
@@ -158,9 +189,20 @@ If it recurs, the evidence is circumstantial: correlate with flash-write times a
 charging/relay events.
 
 ## 6. Fix catalog (verify each key exists in the installed ESPHome first)
+**Short of memory** (cheapest first; check the gain on `Heap Usable Min Free` after each):
+- `esp32: framework: advanced: loop_task_stack_size:` back to the default 8192 if it was raised
+  (`Loop Stack Free` shows how much is used).
+- `esp32_ble: max_connections:` to the number of BLE devices.
+- `api: max_connections: 3`, `max_send_queue: 4`.
+- `esp32: framework: sdkconfig_options:` `CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM` (default 10),
+  `CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM` and `..._TX_BUFFER_NUM` (default 32): 6/16/16, then 4/8/8.
+- Then only trade features (MQTT, display, active BLE scan): the user's choice.
+
+**Other:**
 Grep `site-packages/esphome/components/<component>/__init__.py` for the option name before
 adding it; ESPHome versions differ.
-- `mqtt: idf_send_async: true`, `mqtt: log_topic:` (empty) to disable log mirroring.
+- `mqtt: idf_send_async: true`, `mqtt: log_topic:` (empty) to disable log mirroring. A commented-out
+  `#log_topic:` leaves mirroring on.
 - Longer or explicit `reboot_timeout` on `api` / `wifi` / `mqtt`.
 - `esp32_ble_tracker: scan_parameters:` passive scan, longer interval, if the tracker is
   not needed (see `esphome-patterned-sensors` for stability-first BLE defaults).

@@ -1,0 +1,71 @@
+# Crash and watchdog test buttons. Each entity costs RAM, so include this package only while
+# checking the capture, next to the diagnostics package:
+#
+#     test_buttons: !include
+#       file: test_buttons.yaml
+#       vars:
+#         diag_prefix: "BMS"
+#
+# Turn the Diagnostics switch on first: with it off, the reports are not published after the reboot.
+# Each one crashes and reboots the device on purpose: relays and polling stop. The last three need
+# the full diagnostics package; delete them with diagnostics-basic.yaml.
+
+button:
+  - platform: template
+    name: "${diag_prefix} Test Panic (abort)"
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: "mdi:bug-outline"
+    on_press:
+      - lambda: "abort();"
+
+  - platform: template
+    name: "${diag_prefix} Test Panic (fault)"
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: "mdi:bug-outline"
+    on_press:
+      - lambda: "*(volatile int *) 0 = 1;"
+
+  # Blocks the main loop for 40 s (task watchdog at 30 s). Afterwards "Last Watchdog Backtrace"
+  # must show vTaskDelay / delay on top of a call chain from this button.
+  - platform: template
+    name: "${diag_prefix} Test Watchdog (block loop)"
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: "mdi:bug-outline"
+    on_press:
+      - lambda: |-
+          wdt_forensics::refresh_tasks();
+          esphome::delay(40000);
+
+  # The stall sampler: "Last Watchdog" must read "<component> (stalled 15s ... no watchdog interrupt)".
+  - platform: template
+    name: "${diag_prefix} Test Watchdog (sampler only)"
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: "mdi:bug-outline"
+    on_press:
+      - lambda: |-
+          if (!id(diag_enabled).state) {
+            ESP_LOGW("test", "Turn on the Diagnostics switch first");
+            return;
+          }
+          wdt_forensics::refresh_tasks();
+          esphome::delay(15000);
+          wdt_forensics::restart_as_watchdog();
+
+  # The freeze recorder: reset reason "interrupt watchdog", "Last Panic" n/a, "Last Watchdog"
+  # "CPU0 stopped 100ms before CPU1 (task ipc0); ...".
+  - platform: template
+    name: "${diag_prefix} Test Watchdog (freeze CPUs)"
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: "mdi:bug-outline"
+    on_press:
+      - lambda: |-
+          if (!id(diag_enabled).state) {
+            ESP_LOGW("test", "Turn on the Diagnostics switch first");
+            return;
+          }
+          wdt_forensics::test_freeze_cpus();

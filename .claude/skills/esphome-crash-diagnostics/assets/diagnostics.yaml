@@ -1,177 +1,262 @@
-# Snippets for esphome-crash-diagnostics. Merge into the device YAML; do NOT include this
-# file as-is. `platform: debug` may appear only once per platform, so if the device already
-# has a debug sensor / text_sensor entry, add the keys below to that entry instead.
-# Uses ${friendly_name}; hardcode the prefix if the device does not define it.
+# Diagnostics package, full variant: ESP32 or ESP32-S3 with esp-idf (the freeze recorder needs two
+# Xtensa cores). Any other ESP32 chip or framework: diagnostics-basic.yaml.
+#
+# Copy next to the device YAML with panic_capture.h, wdt_forensics.h and elf_archive/, then add:
+#
+#   packages:
+#     diagnostics: !include
+#       file: diagnostics.yaml
+#       vars:
+#         diag_prefix: "BMS"        # first word of the entity names
+#
+# The device's `esphome: on_boot:` and `logger: on_message:`, if it has them, must be in LIST form
+# ("- priority: ..." / "- level: ..."). In single-block form ESPHome drops this package's part
+# without any error. Check with: python inspect_device.py <device>.yaml --verify
+#
+# The copy belongs to the device: delete what it already has or cannot use (see the comments).
 
-# --- Layer 1: telemetry (any ESP32) -----------------------------------------------------
-# No serial in production, so the last values in HA history before a reset are the only
-# evidence. Heap/stack trends separate out-of-memory from stack overflow from a stalled loop.
+esphome:
+  includes:
+    - panic_capture.h
+    - wdt_forensics.h
+  on_boot:
+    - priority: -200          # after every component: diag_apply stops timers that setup has started
+      then:
+        # Read the previous boot's records into RAM. diag_apply publishes them, so only while
+        # the Diagnostics switch is on.
+        - lambda: |-
+            wdt_forensics::load_previous();
+            panic_capture::load_previous();
+            if (panic_capture::summary() != "n/a") {
+              ESP_LOGW("panic_capture", "Previous panic: %s", panic_capture::summary().c_str());
+              ESP_LOGW("panic_capture", "Backtrace: %s", panic_capture::backtrace().c_str());
+            }
+            wdt_forensics::refresh_tasks();
+            wdt_forensics::init_recorder();
+        - script.execute: diag_apply
+        # Bluetooth only (delete otherwise): its tasks don't exist yet at boot. One more look, so
+        # that a task watchdog with diagnostics off still saves their stacks.
+        - delay: 60s
+        - lambda: 'wdt_forensics::refresh_tasks();'
+
+logger:
+  on_message:
+    - level: ERROR            # feeds panic_capture the crash handler's lines
+      then:
+        - lambda: 'panic_capture::on_log(tag, message);'
+
+# Merged into the device's own `platform: esphome` entry (password and port stay).
+ota:
+  - platform: esphome
+    # The freeze recorder runs in the tick interrupt; take it out while flash is rewritten.
+    on_begin:
+      - lambda: 'wdt_forensics::stop_freeze_recorder();'
+    on_error:
+      - then:
+          - script.execute: diag_apply
+
+esp32:
+  framework:
+    # Copies each build's ELF to elf-archive/: a crash decodes only with the ELF of its build.
+    components:
+      - name: elf_archive
+        path: ../../../../elf_archive
+
+interval:
+  # Task handles for the watchdog interrupt, which cannot look them up itself.
+  - interval: 10s
+    id: diag_refresh_tasks
+    then:
+      - lambda: 'wdt_forensics::refresh_tasks();'
+  # Proof that the main loop runs, for the stall sampler.
+  - interval: 1s
+    id: diag_loop_beat
+    then:
+      - lambda: 'wdt_forensics::loop_beat();'
+
+# Only one `debug:` component exists. If the device's `debug:` already has an id, use that id in
+# diag_apply below instead of diag_debug. Stopping it also stops the device's own debug sensors.
 debug:
-  update_interval: 30s   # already present via the common package; keep a single entry
+  id: diag_debug
+  update_interval: 30s
+
+globals:
+  # Set when diagnostics are turned on: see the "Loop Max Time" filter.
+  - id: diag_skip_loop_time
+    type: bool
+    restore_value: no
+    initial_value: "false"
 
 sensor:
   - platform: debug
-    free:
-      name: "${friendly_name} Heap Free"
-    block:
-      name: "${friendly_name} Heap Largest Block"
-    min_free:
-      name: "${friendly_name} Heap Min Free"        # lowest free heap since boot
-    fragmentation:
-      name: "${friendly_name} Heap Fragmentation"
-    loop_time:
-      name: "${friendly_name} Loop Max Time"        # longest main-loop iteration per interval
-
-  - platform: uptime
-    name: "${friendly_name} Uptime"
+    loop_time:                # delete if the device already has a debug loop_time sensor
+      name: "${diag_prefix} Loop Max Time"
+      id: diag_loop_time
+      filters:
+        # The first value after a pause would cover the whole pause.
+        - lambda: |-
+            if (id(diag_skip_loop_time)) {
+              id(diag_skip_loop_time) = false;
+              return {};
+            }
+            return x;
+  - platform: uptime          # delete if the device already has an uptime sensor
+    name: "${diag_prefix} Uptime"
+    id: diag_uptime
     entity_category: diagnostic
-
-  # Unused stack of the main loop task. Low values (< ~500 B) point to a stack overflow;
-  # the lambda runs on that task, so it measures the right one.
-  - platform: template
-    name: "${friendly_name} Loop Stack Free"
+  - platform: template        # runs on the loop task, so it measures that stack
+    name: "${diag_prefix} Loop Stack Free"
+    id: diag_loop_stack
     entity_category: diagnostic
     unit_of_measurement: "B"
     accuracy_decimals: 0
     update_interval: 30s
     lambda: return (float) uxTaskGetStackHighWaterMark(nullptr);
-
-# --- Layer 2a: panic capture (Xtensa ESP32 + esp-idf) ------------------------------------
-# Covers CPU exceptions, abort()/assert and both watchdogs. Needs ESPHome 2026.3+: its
-# built-in crash handler stores the crash across the reboot; panic_capture.h replays it
-# through the logger at boot and publishes it on the sensors below. Verified to build on
-# ESPHome 2026.10.0 / ESP-IDF 5.5.6 (not yet with a real panic). Do NOT add
-# -Wl,--wrap=esp_panic_handler or define __wrap_esp_panic_handler: ESPHome already does
-# and a second definition fails at link time.
-# Layer 2b below can share the same esphome: block (merge the keys, do not repeat them).
-logger:
-  on_message:               # merge into the existing logger: block
-    level: ERROR
-    then:
-      - lambda: 'panic_capture::on_log(tag, message);'
-
-esphome:
-  includes:
-    - panic_capture.h       # copy of assets/panic_capture.h next to the device YAML
-    - wdt_forensics.h       # layer 2b (optional): copy of assets/wdt_forensics.h
-  on_boot:
-    priority: -100          # run last, when every entity exists
-    then:
-      - lambda: |-
-          panic_capture::load_previous();
-          id(panic_last_report).publish_state(panic_capture::summary());
-          id(panic_last_backtrace).publish_state(panic_capture::backtrace());
-          if (panic_capture::summary() != "n/a") {
-            ESP_LOGW("panic_capture", "Previous panic: %s", panic_capture::summary().c_str());
-            ESP_LOGW("panic_capture", "Backtrace: %s", panic_capture::backtrace().c_str());
-          }
-      # Layer 2b (optional): component, and saved stacks of loopTask + Bluetooth tasks,
-      # from the task-watchdog interrupt hook in wdt_forensics.h.
-      - lambda: |-
-          wdt_forensics::load_previous();
-          wdt_forensics::refresh_tasks();
-          id(wdt_last_report).publish_state(wdt_forensics::last_report());
-          id(wdt_loop_trace).publish_state(wdt_forensics::loop_trace());
-          id(wdt_bt_host).publish_state(wdt_forensics::task_traces(1, 2));
-          id(wdt_bt_hci).publish_state(wdt_forensics::task_traces(3, 4));
-
-# Layer 2b: the hook reads task handles from interrupt context, so they must be resolved
-# beforehand, periodically (the Bluetooth tasks only exist once Bluetooth is up, which can be
-# a while after boot).
-interval:
-  - interval: 10s
-    then:
-      - lambda: 'wdt_forensics::refresh_tasks();'
+  # Heap that new/malloc can really use. The debug component's own heap sensors also count spare
+  # IRAM (about 23 KB on an ESP32) and look healthy when the heap is nearly gone. "Min Free" is
+  # the low since boot, so it is complete even if diagnostics were only just turned on.
+  - platform: template
+    name: "${diag_prefix} Heap Usable Free"
+    id: diag_heap_free
+    entity_category: diagnostic
+    unit_of_measurement: "B"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return (float) heap_caps_get_free_size(MALLOC_CAP_DEFAULT);
+  - platform: template
+    name: "${diag_prefix} Heap Usable Min Free"     # lowest since boot
+    id: diag_heap_min
+    entity_category: diagnostic
+    unit_of_measurement: "B"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return (float) heap_caps_get_minimum_free_size(MALLOC_CAP_DEFAULT);
 
 text_sensor:
-  # Reason (Fault / Abort / Task wdt / Interrupt wdt), crashed core, PC, fault address, ELF id.
-  # "n/a" after a reset that was not a panic. Capped at 250 chars (HA drops longer states).
+  - platform: debug
+    reset_reason:             # delete this block if the device already has a Reset Reason sensor
+      name: "${diag_prefix} Reset Reason"
   - platform: template
-    name: "${friendly_name} Last Panic"
-    id: panic_last_report
-    entity_category: diagnostic
-    icon: "mdi:bug"
-  # Code addresses of the call stack; decode with decode_panic.py and the flashed ELF.
-  - platform: template
-    name: "${friendly_name} Last Panic Backtrace"
-    id: panic_last_backtrace
-    entity_category: diagnostic
-    icon: "mdi:format-list-numbered"
-  # Layer 2b (optional): "<component> (uptime Ns)" after a task-watchdog reset.
-  - platform: template
-    name: "${friendly_name} Last Watchdog"
-    id: wdt_last_report
+    name: "${diag_prefix} Last Watchdog"
+    id: diag_wdt_report
     entity_category: diagnostic
     icon: "mdi:dog"
-  # Layer 2b: "elf=<id> stack: 0x..." = where loopTask was waiting, top frame first (the panic
-  # backtrace shows the idle task, not the stuck one). Decode with decode_panic.py.
   - platform: template
-    name: "${friendly_name} Last Watchdog Backtrace"
-    id: wdt_loop_trace
+    name: "${diag_prefix} Last Watchdog Backtrace"
+    id: diag_wdt_loop
     entity_category: diagnostic
     icon: "mdi:format-list-numbered"
-  # Layer 2b: "BTC_TASK: 0x... | BTU_TASK: 0x..." and the same for hciT + btController
-  # (two sensors: six frames for all four tasks would exceed 255 characters).
-  - platform: template
-    name: "${friendly_name} Last Watchdog BT Host Tasks"
-    id: wdt_bt_host
+  - platform: template        # Bluetooth only
+    name: "${diag_prefix} Last Watchdog BT Host Tasks"
+    id: diag_wdt_bt_host
+    entity_category: diagnostic
+    icon: "mdi:bluetooth"
+  - platform: template        # Bluetooth only
+    name: "${diag_prefix} Last Watchdog BT HCI Tasks"
+    id: diag_wdt_bt_hci
     entity_category: diagnostic
     icon: "mdi:bluetooth"
   - platform: template
-    name: "${friendly_name} Last Watchdog BT HCI Tasks"
-    id: wdt_bt_hci
+    name: "${diag_prefix} Last Watchdog CPU0"
+    id: diag_wdt_cpu0
     entity_category: diagnostic
-    icon: "mdi:bluetooth"
+    icon: "mdi:chip"
+  - platform: template
+    name: "${diag_prefix} Last Watchdog CPU1"
+    id: diag_wdt_cpu1
+    entity_category: diagnostic
+    icon: "mdi:chip"
+  - platform: template
+    name: "${diag_prefix} Last Panic"
+    id: diag_panic_report
+    entity_category: diagnostic
+    icon: "mdi:bug"
+  - platform: template
+    name: "${diag_prefix} Last Panic Backtrace"
+    id: diag_panic_backtrace
+    entity_category: diagnostic
+    icon: "mdi:format-list-numbered"
 
-# One-off check that the capture works: enable the entity in HA, press it, the device
-# crashes and reboots, and both Last Panic sensors must then be filled in. Disable it again.
-button:
+switch:
+  # Everything diagnostic except Reset Reason: see diag_apply. Off by default, to spare CPU time
+  # and network traffic.
   - platform: template
-    name: "${friendly_name} Test Panic (abort)"
-    entity_category: diagnostic
-    disabled_by_default: true
-    on_press:
-      - lambda: "abort();"
-  - platform: template
-    name: "${friendly_name} Test Panic (fault)"
-    entity_category: diagnostic
-    disabled_by_default: true
-    on_press:
-      - lambda: "*(volatile int *) 0 = 1;"
-  # Layer 2b check: blocks the main loop for 40 s, the task watchdog fires after 30 s. After
-  # the reset Last Watchdog Backtrace must show vTaskDelay / delay on a chain from this button.
-  - platform: template
-    name: "${friendly_name} Test Watchdog (block loop)"
-    entity_category: diagnostic
-    disabled_by_default: true
-    on_press:
+    name: "${diag_prefix} Diagnostics"
+    id: diag_enabled
+    icon: "mdi:stethoscope"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - script.execute: diag_apply
+    on_turn_off:
+      - script.execute: diag_apply
+
+script:
+  # Applies the switch. Off stops everything diagnostic except Reset Reason: no diagnostic timer
+  # or tick hook runs and nothing else is published. Run by the switch and by on_boot.
+  - id: diag_apply
+    then:
       - lambda: |-
+          // The switch also restores its state during setup; on_boot applies it afterwards.
+          if (!wdt_forensics::recorder_ready) {
+            return;
+          }
+          const bool on = id(diag_enabled).state;
+          wdt_forensics::set_recording(on);
+          // A device that mirrors its log to MQTT (inspect_device.py says so) sends one publish per
+          // log line. Give `mqtt:` this id, or use the one it has, and uncomment:
+          // id(diag_mqtt).set_log_level(on ? ESPHOME_LOG_LEVEL : ESPHOME_LOG_LEVEL_NONE);
+          PollingComponent *const pollers[] = {
+              id(diag_refresh_tasks),
+              id(diag_loop_beat),
+              id(diag_debug),
+              id(diag_uptime),
+              id(diag_loop_stack),
+              id(diag_heap_free),
+              id(diag_heap_min),
+          };
+          for (PollingComponent *poller : pollers) {
+            if (on) {
+              poller->start_poller();
+            } else {
+              poller->stop_poller();
+            }
+          }
+          if (!on) {
+            id(diag_debug).disable_loop();  // it also has work in every main-loop pass
+            sensor::Sensor *const readings[] = {
+                id(diag_loop_time),
+                id(diag_uptime),
+                id(diag_loop_stack),
+                id(diag_heap_free),
+                id(diag_heap_min),
+            };
+            // "unknown" in Home Assistant rather than a value that no longer updates.
+            for (sensor::Sensor *reading : readings) {
+              if (reading->has_state()) {
+                reading->publish_state(NAN);
+              }
+            }
+            return;
+          }
+          id(diag_skip_loop_time) = true;
+          id(diag_debug).enable_loop();
           wdt_forensics::refresh_tasks();
-          esphome::delay(40000);
-
-# --- ELF archive hook (native ESP-IDF builds, ESPHome 2026.7+) ----------------------------
-# After every link, copies the firmware ELF to <config folder>/elf-archive/ so a panic from
-# an earlier build can still be decoded. Copy assets/elf_archive/ next to the device YAML
-# and merge this into the existing esp32: framework: block (see SKILL.md step 8). The path
-# is relative to .esphome/build/<name>/src, so four levels up is the config folder.
-esp32:
-  framework:
-    components:
-      - name: elf_archive
-        path: ../../../../elf_archive
-
-# --- Layer 3: Home Assistant history card -----------------------------------------------
-# Paste into a dashboard (Edit -> Add card -> Manual). Pick the real entity IDs with the
-# entity picker or from Developer Tools -> States; HA generates them from the names above.
-# History-graph draws one chart per unit, so bytes and seconds land in separate charts of
-# the same card.
-#
-# type: history-graph
-# title: Crash diagnostics
-# hours_to_show: 24
-# entities:
-#   - entity: sensor.<device>_heap_free
-#   - entity: sensor.<device>_heap_min_free
-#   - entity: sensor.<device>_heap_largest_block
-#   - entity: sensor.<device>_loop_stack_free
-#   - entity: sensor.<device>_uptime
+          // Show values now instead of after the first interval.
+          id(diag_uptime).update();
+          id(diag_loop_stack).update();
+          id(diag_heap_free).update();
+          id(diag_heap_min).update();
+          // The previous boot's reports, once per boot.
+          if (!id(diag_panic_report).has_state()) {
+            id(diag_wdt_report).publish_state(wdt_forensics::last_report());
+            id(diag_wdt_loop).publish_state(wdt_forensics::loop_trace());
+            id(diag_wdt_bt_host).publish_state(wdt_forensics::task_traces(1, 2));  // Bluetooth only
+            id(diag_wdt_bt_hci).publish_state(wdt_forensics::task_traces(3, 4));   // Bluetooth only
+            id(diag_wdt_cpu0).publish_state(wdt_forensics::core_trace(0));
+            id(diag_wdt_cpu1).publish_state(wdt_forensics::core_trace(1));
+            id(diag_panic_report).publish_state(panic_capture::summary());
+            id(diag_panic_backtrace).publish_state(panic_capture::backtrace());
+            panic_capture::release();
+          }

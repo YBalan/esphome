@@ -1,132 +1,159 @@
 ---
 name: esphome-crash-diagnostics
-description: 'ON-DEMAND ONLY. Add remote crash/restart forensics to an ESPHome ESP32 device that reboots unexpectedly (reset reason "exception/panic", task/interrupt watchdog, or "Reboot request from <component>") and has no serial/COM access, then interpret the evidence. Run only when the user explicitly asks for it, e.g. /esphome-crash-diagnostics. Never apply it while scaffolding a new device, adding sensors, or building the common baseline.'
-argument-hint: 'Device YAML path + reset reason(s) seen + how often + whether serial access exists'
+description: 'ON-DEMAND ONLY. Apply remote diagnostics to a chosen ESPHome ESP32 device: crash and watchdog forensics, real free-memory sensors and a "Diagnostics" switch in Home Assistant, for devices that reboot unexpectedly (exception/panic, task or interrupt watchdog, "Reboot request from <component>") or have no serial access; then interpret the evidence. Run when the user asks to add, apply, refresh or read diagnostics on a device, e.g. /esphome-crash-diagnostics grid-meter. Never apply it while scaffolding a new device, adding sensors, or building the common baseline.'
+argument-hint: 'Device name or YAML path (empty = choose from a list), plus any reset reasons seen'
 user-invocable: true
 disable-model-invocation: true
 ---
 
-# ESPHome Crash Diagnostics (on demand)
+# ESPHome diagnostics (on demand)
 
-Extra, opt-in diagnostics for a device that restarts on its own. It sits **on top of** the
-baseline every device already gets from `<device-name>-common.yaml` (`debug`, Reset Reason,
-WiFi RSSI/Channel/Name). It is deliberately not part of that baseline: it adds sensors, an
-RTC-memory hook and C++ to the firmware, which a healthy device does not need.
+Gives one chosen device what `jkbms_v2` and `jbdbms_v2` have. It is opt-in and never goes into a
+`<device-name>-common.yaml`: it costs RAM and flash that a healthy device does not need.
 
-## When to use / when not
-- Use when the user asks for it by name or asks to investigate periodic restarts of a
-  specific device.
-- Do **not** use while creating a device, adding ordinary sensors, or editing the common
-  package. If the request is "new device", follow `new-esphome-device` and leave this out.
-- Do not add it to `<device-name>-common.yaml`. It goes in the one device's own YAML (or a
-  `<device-name>-crashdiag.yaml` package) so other devices stay untouched.
+| The device gets | Switch off | Switch on |
+|---|---|---|
+| Reset Reason | yes | yes |
+| Last Panic + backtrace, task-watchdog report and stacks (previous boot) | no | yes |
+| Heap Usable Free / Min Free (memory `new` can really use), Loop Max Time, Loop Stack Free, Uptime | no | yes |
+| Interrupt-watchdog recorder (last task and PC per CPU), stall sampler | stopped | running |
+| The device's log mirror on MQTT, if it has one | no | yes |
 
-## Assumptions (and why)
-- Production devices usually have **no COM port**. Panic text and backtraces go to UART0;
-  since ESPHome 2026.3 a built-in crash handler also keeps a short crash record across the
-  reboot and logs it to the first API client that connects (and then clears it). ESPHome
-  still does not ship `espcoredump`, and nothing there lands in Home Assistant history, so
-  serial logs are not the plan: the evidence has to come from HA history. Do not ask for
-  serial logs unless the user says they have access.
-- This skill needs **ESPHome 2026.3 or newer** for Layer 2a. Check `esphome version` first;
-  on an older release the built-in handler does not exist and `assets/panic_capture.h`
-  would record nothing.
-- The user compiles and flashes. Validate with `esphome config` only. Never start
-  `esphome compile`/`run` in a device's build directory while the user may be building it:
-  two builds in the same `.esphome/build/<name>` delete each other's objects and the link
-  fails.
-- `esphome config` prints secrets. Redirect it to a file in the scratchpad and grep for the
-  few lines you need.
+The switch is **off by default** and remembered across reboots. Off means Reset Reason only: no
+diagnostic timer or tick hook runs and nothing else is published, to spare CPU time and network
+traffic (not memory). The previous boot's reports are still read at boot and published when the
+switch is turned on. The user chose this split; keep it when adapting.
 
-## Procedure
-1. **Gather**: device YAML path, the reset-reason strings seen (HA Logbook or the Reset
-   Reason entity history), roughly how often, ESP32 + `esp-idf` or not. The hooks below
-   need an Xtensa ESP32 (original ESP32, S2, S3) with esp-idf; the telemetry works on any ESP32.
-2. **Read the YAML first.** `debug:` and each `platform: debug` sensor/text_sensor can only
-   appear once per device, so extend the existing entries (the common package already has
-   `debug:` and the Reset Reason text sensor) instead of pasting duplicates.
-3. **Layer 1, telemetry** (always): add the blocks in `assets/diagnostics.yaml`: heap free /
-   largest block / min free / fragmentation, loop max time, uptime, loopTask stack free.
-   These separate the three families of cause (memory exhaustion, stack overflow, stalled
-   main loop) from the graph alone.
-4. **Layer 2a, panic report** (for `exception/panic` and interrupt-watchdog resets; the
-   strongest tool here): copy `assets/panic_capture.h` next to the device YAML and add it to
-   `esphome: includes:`, add the `logger: on_message` hook, the two `Last Panic` text
-   sensors, the `on_boot` lambda and (optionally) the two disabled-by-default test buttons
-   from `assets/diagnostics.yaml`. ESPHome's own crash handler stores the exception, crashed
-   core, PC, fault address and both cores' backtraces across the reboot; `panic_capture.h`
-   replays that at boot through the logger and publishes it, so it also sits in HA history.
-   Since 2026.10 a `logger: on_message` lambda receives the *whole console line* (ANSI color
-   codes plus the `[E][tag:line]: ` header), not just the text; `panic_capture.h` strips both.
-   If a panic ever reads `crash data present but not readable (n=… first=…)`: `n=0` means
-   `on_log()` was never called (check the `on_message` hook, level `ERROR`), `n>0` means the
-   line format changed again and `first=` shows what arrived.
-   **Never** add `-Wl,--wrap=esp_panic_handler` or define `__wrap_esp_panic_handler`:
-   ESPHome already does, and the link fails with "multiple definition". The task name and
-   uptime of the old wrapper are not available. Copy `assets/decode_panic.py` as the
-   decoder (`esphome logs` also decodes the `BT` lines itself when it is connected at
-   boot). Needs the esp-idf framework; the handler is ESPHome's, so other chips follow
-   ESPHome's support, but only an original ESP32 on 2026.10.0 was built and checked.
-5. **Layer 2b, task-watchdog hook** (optional with 2a; the right tool for `task watchdog`
-   resets): copy `assets/wdt_forensics.h`, include it, add the four `Last Watchdog*` text
-   sensors, the `on_boot` lambda, the 10 s `refresh_tasks()` interval and (optionally) the
-   disabled-by-default `Test Watchdog (block loop)` button from `assets/diagnostics.yaml`. From
-   the watchdog interrupt it records the ESPHome component the loop was in **and the saved call
-   stack of `loopTask` and of the Bluetooth tasks**. That matters because the panic backtrace of
-   a task watchdog is the idle task's, not the stuck task's: a main loop blocked in a Bluetooth
-   API call (every `esp_ble_gap_*` waits without timeout for room in the BTC task's queue) shows
-   as `Last Panic` = idle, `Last Watchdog` = `ble_tracker`, and only `Last Watchdog Backtrace`
-   says where it waits. Edit `TASK_NAMES` for other suspects (`tiT`, `wifi`, `esphome_mqtt`).
-   Xtensa ESP32 + esp-idf only. Verified on a device (ESPHome 2026.10.0 / ESP-IDF 5.5.6): the
-   block-loop test button produced a correct 12-frame stack from `vTaskDelay` down to
-   `loop_task`. Note the frame type does not distinguish waiting from running (a task blocked
-   in `vTaskDelay` is saved as an interrupt-style frame), so the hook prints no such label;
-   read the top frames.
-6. **Layer 3, chart**: give the user the `history-graph` card from `assets/diagnostics.yaml`.
-   Entity IDs are generated by HA; tell the user to pick them with the entity picker or read
-   them from Developer Tools → States. Do not guess them.
-7. **Verify, then hand over.** Run `esphome config` (output to file). For C++ changes also
-   compile once, but in a *copy* of the project under the scratchpad (it gets its own
-   `.esphome/build`), never in the user's folder, and delete the copy afterwards because it
-   holds `secrets.yaml`. (If the user asks you to build in their folder, first check no
-   other build is running there.) The link must succeed with a single
-   `__wrap_esp_panic_handler`: a "multiple definition" error means a custom wrapper is
-   still present. Say plainly what was
-   verified (config, compile, decode of a known address) and what was not (a real panic on
-   the device). Flashing is the user's.
-8. **Keep the ELF of every build.** `firmware.elf` sits in
-   `.esphome/build/<name>/build/` (native ESP-IDF builds, ESPHome 2026.7+; older PlatformIO
-   builds used `.pioenvs/<name>/`) and a rebuild overwrites it, so a panic from an earlier
-   build cannot be decoded. Do not rely on the user remembering to copy it: add the post-build
-   hook in `assets/elf_archive/` (native ESP-IDF builds only). Copy that folder next to the
-   device YAML, add under `esp32: framework:`
-   `components: [{name: elf_archive, path: ../../../../elf_archive}]` (the path is relative to
-   `.esphome/build/<name>/src`, i.e. four levels up is the config folder), and add
-   `/elf-archive/` to `.gitignore`. After every link it copies the ELF to
-   `<config folder>/elf-archive/firmware-<date>_<time>-<id>.elf` (newest 20 kept), `<id>` being
-   the first 8 hex digits of its SHA-256, which is the `elf=` value in `Last Panic`, and
-   `assets/decode_panic.py` then picks the right file by that id and refuses a mismatch. It is
-   a local IDF component because ESPHome ignores PlatformIO `extra_scripts` in native builds;
-   IDF's `EXECUTABLE` property is not set yet when `project_include.cmake` runs, so the target
-   is named `<project>.elf` directly. A build already running when the hook is first added
-   does not pick it up; archive that one by hand with
-   `cmake -DELF=<path to .elf> -DDEST_DIR=<config folder>/elf-archive -DKEEP=20 -P elf_archive/archive_elf.cmake`
-   (ESPHome's cached cmake is under `%LOCALAPPDATA%\esphome\Cache\idf\tools\cmake`).
-9. **Read the evidence** after the next reset(s) with `references/reading-the-evidence.md`:
-   it maps reset reason + graph shape + `Last Panic` / `Last Watchdog` to likely causes and
-   fixes. One reset is a hint, two or three with the same signature is a pattern.
+Everything it needs is in this folder (`assets/`, `scripts/`, `references/`). Production devices
+have no serial port, so all evidence must reach Home Assistant history; do not ask for serial logs
+unless the user says they have access.
 
-## Limits to state to the user
-- Panic capture only helps for builds that contain it. Panics from the firmware already on
-  the device, and any older build whose ELF was lost, cannot be decoded.
-- It records the call stack, not the cause. A backtrace ending in `abort` + a function name
-  says *where*; why still needs reading the code.
-- `Last Watchdog` names the component the loop *last started*. ESPHome never clears it, so
-  if the loop was starved rather than blocked the name can be innocent. Treat it as the
-  prime suspect, not proof.
-- Reset-reason and uptime history show *that* and *when*, not *why*. Say so when the data
-  is thin instead of naming a cause with false confidence.
+## 1. Choose the device
+If the argument names a device, find its entry YAML. Otherwise, from the repo root:
 
-## Output
-Summarise in this order: what was added (per layer), what the user must do (flash, add the
-card), what to look at after the next reset, and the limits that apply to this device.
+```
+python .claude/skills/esphome-crash-diagnostics/scripts/inspect_device.py
+```
+
+It lists every device YAML with chip, framework, Bluetooth and whether it has diagnostics. Ask
+which one (one at a time). Then run it on that file, from anywhere:
+
+```
+python .../scripts/inspect_device.py <folder>/<device>.yaml
+```
+
+It reports the package variant, what the device already has, and any `on_boot` / `on_message` that
+must be rewritten. It runs `esphome config` without printing it, because that output holds
+passwords; if you run `esphome config` yourself, redirect it to a scratchpad file.
+
+## 2. Pick the variant
+| Device | Package |
+|---|---|
+| ESP32 or ESP32-S3 with esp-idf | `assets/diagnostics.yaml` (full) |
+| other ESP32 chips (C3, C6, S2), or Arduino | `assets/diagnostics-basic.yaml` (no watchdog parts) |
+| ESP8266 | neither: offer the `debug` Reset Reason text sensor only |
+
+Needs ESPHome 2026.3 or newer (its built-in crash handler stores the panic). Say what has been
+compiled: the full package on the original ESP32, the basic one on the ESP32-C3; ESP32-S3 and
+Arduino have not been built. The packages themselves have only been compiled, never flashed. The
+two headers have run on original-ESP32 devices only.
+
+## 3. Copy into the device folder
+- the chosen package file
+- `assets/panic_capture.h`, and `assets/wdt_forensics.h` for the full package
+- `assets/elf_archive/` (esp-idf), and add `/elf-archive/` to the folder's `.gitignore`
+- `assets/decode_panic.py` to `tools/`
+
+If the folder already holds older copies of these, the skill's versions are newer: compare, keep any
+change made for this device, and replace.
+
+## 4. Adapt the device
+**a. Include the package** (add to an existing `packages:` block if there is one):
+
+```yaml
+packages:
+  diagnostics: !include
+    file: diagnostics.yaml
+    vars:
+      diag_prefix: "Grid Meter"   # match the device's other entity names
+```
+
+**b. Put `on_boot` and `on_message` in list form.** This matters more than it looks: when the device
+writes one of them as a single block and the package writes a list, ESPHome keeps the device's and
+drops the package's, with no error. The list form means exactly the same for the device:
+
+```yaml
+  on_boot:                      on_boot:
+    priority: -10                 - priority: -10
+    then:               ->          then:
+      - script.execute: x             - script.execute: x
+```
+
+Fix it in every file `inspect_device.py` pointed at, which may include one that other devices share
+(a list form changes nothing for them). If two of this device's files write `on_boot` as single
+blocks, ESPHome currently joins them into one automation at the entry file's priority. As lists they
+become two automations, so give them priorities that keep the same order.
+
+**c. Trim the package copy** as the inspect output says (a sensor the device already has would be
+defined twice, and only one of them would ever publish). `diag_apply` lists each sensor on a line of
+its own, so trimming means deleting the sensor block and the lines that name its id. Without
+Bluetooth, delete everything marked `Bluetooth only`: two text sensors, their two publish lines and
+the 60 s second lookup at the end of `on_boot`. A device's own uptime or loop-time sensor keeps
+running whatever the switch says.
+
+**d. Already used:** if the device's `debug:` has its own `id`, use it in `diag_apply` instead of
+`diag_debug`. Stopping it also stops any other debug sensors the device has; say so.
+
+**e. MQTT log mirror:** ESPHome sends every log line to MQTT unless `log_topic:` is set to nothing
+(a commented-out key leaves it on). When `inspect_device.py` reports the mirror, give `mqtt:` an id
+and uncomment the `set_log_level` line in `diag_apply`, so it follows the switch. If the user never
+reads that topic, suggest the empty `log_topic:` instead: a blocked publish of a log line has caused
+a watchdog reset here.
+
+The OTA hooks come with the package and merge into the device's `ota:` entry. Never add
+`-Wl,--wrap=esp_panic_handler` or define `__wrap_esp_panic_handler`: ESPHome already does, and the
+link fails.
+
+**Test buttons** (`assets/test_buttons.yaml`) crash the device on purpose. Include them only if the
+user wants to check the capture, and take them out afterwards: each one costs RAM.
+
+## 5. Verify
+```
+python .../scripts/inspect_device.py <folder>/<device>.yaml --verify
+```
+
+It must print `OK`. A valid config is not enough, because the silent drop in 4b still validates.
+
+Then compile. In the user's folder only if they asked and nothing else is building there (two builds
+in one `.esphome/build/<name>` break each other). Otherwise compile a copy of the folder in the
+scratchpad with a **dummy** `secrets.yaml` holding the same keys; never copy the real one. Do not
+upload: flashing is the user's.
+
+On a tight device, compare static RAM before and after. Measured on `garage/charger` (ESP32, no
+Bluetooth) the full package added 2.5 KB of static RAM and 11 KB of flash; the published report
+text can take up to 2 KB of heap more. Turning the switch off gives none of it back.
+
+## 6. Hand over
+Tell the user, in this order:
+1. What was added and which device entities are new, and anything trimmed.
+2. How to flash (they run it), and that the first build with `elf_archive/` is the first whose
+   panics can be decoded.
+3. The `Diagnostics` switch is off: turn it on **before** the problem they want to catch. After a
+   crash with it off, turning it on still publishes the reports, if done before the next restart.
+4. A `history-graph` card for Heap Usable Free, Heap Usable Min Free, Loop Stack Free and Uptime.
+   Entity ids come from Home Assistant; let them pick, do not guess.
+5. What was verified (config, compile) and what was not (a real crash on this device).
+
+## 7. Read the evidence
+After a reset, follow `references/reading-the-evidence.md`: it maps reset reason, graph shape,
+`Last Panic` and `Last Watchdog` to causes and fixes. Decode addresses with
+`python tools/decode_panic.py "<Last Panic text> <Backtrace text>"`; it picks the archived ELF by
+the `elf=` id. One reset is a hint; two or three with the same signature are a pattern.
+
+## Limits to state
+- Only builds that contain the diagnostics, and whose ELF was kept, can be decoded.
+- With the switch off there is no history, and an interrupt watchdog leaves no CPU samples.
+- A backtrace says where, not why.
+- `Last Watchdog` names the component the loop last started, which can be innocent if the loop was
+  starved. Treat it as the prime suspect, not proof.
+- History shows that and when, not why. Say so when the data is thin.

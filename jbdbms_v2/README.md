@@ -49,14 +49,16 @@ Kept in step with `jkbms_v2` (same ESP32 + BLE + WiFi + MQTT load, same crash hi
 - BLE tracker: `software_coexistence: false`. Scanning stays **passive** here (`active: false`, a deliberate JBD choice that reduces radio airtime); jkbms_v2 uses active scanning.
 - Task watchdog 30 s (`CONFIG_ESP_TASK_WDT_TIMEOUT_S`), main loop task stack at the default 8192 B.
 - Memory limits (heap is the bottleneck here; `jkbms_v2` uses even fewer WiFi buffers): WiFi buffers 6 static RX / 16 dynamic RX / 16 dynamic TX, API `max_connections: 3` and `max_send_queue: 4`, `esp32_ble: max_connections: 1`.
-- Judge memory by `JBD Heap Usable Free` / `JBD Heap Usable Min Free`. `JBD Heap Free`, `Min Free`, `Largest Block` and `Fragmentation` also count ~23 KB of spare IRAM that `new`/`malloc` cannot use. Before these limits, out-of-memory aborts happened while the API listed entities to a client, with `Min Free` still showing 24-29 KB.
+- Judge memory by `JBD Heap Usable Free` / `JBD Heap Usable Min Free`. The `debug` component's own heap sensors also counted ~23 KB of spare IRAM that `new`/`malloc` cannot use, and are left out. Before these limits, out-of-memory aborts happened while the API listed entities to a client, with their `Min Free` still showing 24-29 KB.
 
 ## Crash Diagnostics (no serial access)
 
 If the unit has no COM access, resets are diagnosed from Home Assistant. Same entities as `jkbms_v2`, named `JBD ...`; see the jkbms_v2 README for the long form.
 
+The `JBD Diagnostics` switch and the optional test buttons work as `BMS Diagnostics` does in the jkbms_v2 README: off by default, turn it on **before** the problem you want to catch. With it off, `JBD Reset Reason` is the only diagnostic published and no diagnostic timer or tick hook runs. After a crash, turn it on to get the previous boot's reports, **before the next restart**.
+
 - `JBD Reset Reason`: why the last reset happened (`exception/panic`, `task watchdog`, ...).
-- `JBD Heap *`, `JBD Loop Stack Free`, `JBD Loop Max Time`, `JBD Uptime`: put them in one history graph to tell leaks, stack overflow and loop stalls apart. `JBD Loop Stack Free` also shows whether the larger loop stack is needed.
+- `JBD Heap Usable Free` / `Min Free`, `JBD Loop Stack Free`, `JBD Loop Max Time`, `JBD Uptime`: put them in one history graph to tell leaks, stack overflow and loop stalls apart. All of them need `JBD Diagnostics` on.
 - `JBD Last Watchdog Backtrace`, `JBD Last Watchdog BT Host Tasks`, `JBD Last Watchdog BT HCI Tasks`: the saved call stacks of `loopTask` and the Bluetooth tasks. Recorded by the watchdog interrupt hook (or the stall sampler) in `wdt_forensics.h`.
 - `JBD Last Watchdog`: a one-line summary of the last watchdog reset (`n/a` after any other reset).
   - Task watchdog: `<component> (uptime Ns)`, the ESPHome component the main loop was in.
@@ -79,9 +81,11 @@ python tools\decode_panic.py "<text of JBD Last Panic> <text of JBD Last Panic B
 
 (`--elf <file>` overrides the choice.) Only builds flashed after this was added can be decoded.
 
-To check the capture, enable the disabled-by-default `JBD Test Panic (abort)`, `JBD Test Panic (fault)` or `JBD Test Watchdog (block loop)` entity in Home Assistant and press it. The device resets on purpose (the watchdog test blocks the main loop for 40 s, so the relay and BMS polling stop). Disable the entity again afterwards.
+The test buttons are only in builds with `test_buttons.yaml` included.
 
-Two more tests, also disabled by default: `JBD Test Watchdog (sampler only)` (blocks the loop for 15 s;
+To check the capture, turn `JBD Diagnostics` on, enable the disabled-by-default `JBD Test Panic (abort)`, `JBD Test Panic (fault)` or `JBD Test Watchdog (block loop)` entity in Home Assistant and press it. The device resets on purpose (the watchdog test blocks the main loop for 40 s, so the relay and BMS polling stop). Disable the entity again afterwards.
+
+Two more tests, also disabled by default (turn `JBD Diagnostics` on first): `JBD Test Watchdog (sampler only)` (blocks the loop for 15 s;
 `JBD Last Watchdog` must say `stalled 15s ... no watchdog interrupt`) and
 `JBD Test Watchdog (freeze CPUs)` (both CPUs stop with all interrupts masked; reset reason
 `interrupt watchdog`, `JBD Last Panic` stays `n/a`, `JBD Last Watchdog` says

@@ -179,6 +179,13 @@ inline void load_previous() {
   g_backtrace = bt.empty() ? "n/a" : bt;
 }
 
+// Frees the strings once they are published (the text sensors keep their own copies).
+inline void release() {
+  for (std::string *s : {&g_summary, &g_backtrace, &g_report, &g_bt_crashed, &g_bt_other, &g_first_line}) {
+    std::string().swap(*s);
+  }
+}
+
 inline const std::string &summary() { return g_summary; }
 inline const std::string &backtrace() { return g_backtrace; }
 

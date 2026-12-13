@@ -1,0 +1,193 @@
+# Diagnostics package, basic variant: any ESP32 chip or framework. No watchdog stacks and no freeze
+# recorder (those are Xtensa + esp-idf, see diagnostics.yaml).
+#
+# Copy next to the device YAML with panic_capture.h (and elf_archive/ for esp-idf), then add:
+#
+#   packages:
+#     diagnostics: !include
+#       file: diagnostics-basic.yaml
+#       vars:
+#         diag_prefix: "BMS"        # first word of the entity names
+#
+# The device's `esphome: on_boot:` and `logger: on_message:`, if it has them, must be in LIST form
+# ("- priority: ..." / "- level: ..."). In single-block form ESPHome drops this package's part
+# without any error. Check with: python inspect_device.py <device>.yaml --verify
+#
+# The copy belongs to the device: delete what it already has or cannot use (see the comments).
+
+esphome:
+  includes:
+    - panic_capture.h
+  on_boot:
+    - priority: -200          # after every component: diag_apply stops timers that setup has started
+      then:
+        # Read the previous boot's records into RAM. diag_apply publishes them, so only while
+        # the Diagnostics switch is on.
+        - lambda: |-
+            panic_capture::load_previous();
+            if (panic_capture::summary() != "n/a") {
+              ESP_LOGW("panic_capture", "Previous panic: %s", panic_capture::summary().c_str());
+              ESP_LOGW("panic_capture", "Backtrace: %s", panic_capture::backtrace().c_str());
+            }
+            id(diag_ready) = true;
+        - script.execute: diag_apply
+
+logger:
+  on_message:
+    - level: ERROR            # feeds panic_capture the crash handler's lines
+      then:
+        - lambda: 'panic_capture::on_log(tag, message);'
+
+esp32:
+  framework:
+    # esp-idf builds only: delete on Arduino. Copies each build's ELF to elf-archive/.
+    components:
+      - name: elf_archive
+        path: ../../../../elf_archive
+
+# Only one `debug:` component exists. If the device's `debug:` already has an id, use that id in
+# diag_apply below instead of diag_debug. Stopping it also stops the device's own debug sensors.
+debug:
+  id: diag_debug
+  update_interval: 30s
+
+globals:
+  # Set when diagnostics are turned on: see the "Loop Max Time" filter.
+  - id: diag_skip_loop_time
+    type: bool
+    restore_value: no
+    initial_value: "false"
+  - id: diag_ready            # set by on_boot, once every component is set up
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+sensor:
+  - platform: debug
+    loop_time:                # delete if the device already has a debug loop_time sensor
+      name: "${diag_prefix} Loop Max Time"
+      id: diag_loop_time
+      filters:
+        # The first value after a pause would cover the whole pause.
+        - lambda: |-
+            if (id(diag_skip_loop_time)) {
+              id(diag_skip_loop_time) = false;
+              return {};
+            }
+            return x;
+  - platform: uptime          # delete if the device already has an uptime sensor
+    name: "${diag_prefix} Uptime"
+    id: diag_uptime
+    entity_category: diagnostic
+  - platform: template        # runs on the loop task, so it measures that stack
+    name: "${diag_prefix} Loop Stack Free"
+    id: diag_loop_stack
+    entity_category: diagnostic
+    unit_of_measurement: "B"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return (float) uxTaskGetStackHighWaterMark(nullptr);
+  # Heap that new/malloc can really use (the debug component's heap sensors read too high).
+  - platform: template
+    name: "${diag_prefix} Heap Usable Free"
+    id: diag_heap_free
+    entity_category: diagnostic
+    unit_of_measurement: "B"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return (float) heap_caps_get_free_size(MALLOC_CAP_DEFAULT);
+  - platform: template
+    name: "${diag_prefix} Heap Usable Min Free"     # lowest since boot
+    id: diag_heap_min
+    entity_category: diagnostic
+    unit_of_measurement: "B"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return (float) heap_caps_get_minimum_free_size(MALLOC_CAP_DEFAULT);
+
+text_sensor:
+  - platform: debug
+    reset_reason:             # delete this block if the device already has a Reset Reason sensor
+      name: "${diag_prefix} Reset Reason"
+  - platform: template
+    name: "${diag_prefix} Last Panic"
+    id: diag_panic_report
+    entity_category: diagnostic
+    icon: "mdi:bug"
+  - platform: template
+    name: "${diag_prefix} Last Panic Backtrace"
+    id: diag_panic_backtrace
+    entity_category: diagnostic
+    icon: "mdi:format-list-numbered"
+
+switch:
+  - platform: template
+    name: "${diag_prefix} Diagnostics"
+    id: diag_enabled
+    icon: "mdi:stethoscope"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - script.execute: diag_apply
+    on_turn_off:
+      - script.execute: diag_apply
+
+script:
+  # Applies the switch. Off stops everything diagnostic except Reset Reason: no diagnostic timer
+  # or tick hook runs and nothing else is published. Run by the switch and by on_boot.
+  - id: diag_apply
+    then:
+      - lambda: |-
+          // The switch also restores its state during setup; on_boot applies it afterwards.
+          if (!id(diag_ready)) {
+            return;
+          }
+          const bool on = id(diag_enabled).state;
+          // A device that mirrors its log to MQTT (inspect_device.py says so) sends one publish per
+          // log line. Give `mqtt:` this id, or use the one it has, and uncomment:
+          // id(diag_mqtt).set_log_level(on ? ESPHOME_LOG_LEVEL : ESPHOME_LOG_LEVEL_NONE);
+          PollingComponent *const pollers[] = {
+              id(diag_debug),
+              id(diag_uptime),
+              id(diag_loop_stack),
+              id(diag_heap_free),
+              id(diag_heap_min),
+          };
+          for (PollingComponent *poller : pollers) {
+            if (on) {
+              poller->start_poller();
+            } else {
+              poller->stop_poller();
+            }
+          }
+          if (!on) {
+            id(diag_debug).disable_loop();  // it also has work in every main-loop pass
+            sensor::Sensor *const readings[] = {
+                id(diag_loop_time),
+                id(diag_uptime),
+                id(diag_loop_stack),
+                id(diag_heap_free),
+                id(diag_heap_min),
+            };
+            // "unknown" in Home Assistant rather than a value that no longer updates.
+            for (sensor::Sensor *reading : readings) {
+              if (reading->has_state()) {
+                reading->publish_state(NAN);
+              }
+            }
+            return;
+          }
+          id(diag_skip_loop_time) = true;
+          id(diag_debug).enable_loop();
+          // Show values now instead of after the first interval.
+          id(diag_uptime).update();
+          id(diag_loop_stack).update();
+          id(diag_heap_free).update();
+          id(diag_heap_min).update();
+          // The previous boot's reports, once per boot.
+          if (!id(diag_panic_report).has_state()) {
+            id(diag_panic_report).publish_state(panic_capture::summary());
+            id(diag_panic_backtrace).publish_state(panic_capture::backtrace());
+            panic_capture::release();
+          }
