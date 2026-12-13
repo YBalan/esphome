@@ -54,7 +54,6 @@ Off by default, to spare CPU time and network traffic; it is remembered across r
 | `BMS Last Panic*` and `BMS Last Watchdog*` reports of the previous boot | no (`unknown`) | yes |
 | `BMS Heap Usable Free` / `Min Free`, `BMS Loop Max Time`, `BMS Loop Stack Free`, `BMS Uptime` | no (`unknown`) | yes |
 | Freeze recorder (interrupt watchdog) and stall sampler (task watchdog whose interrupt never ran) | stopped | running |
-| Log mirror on MQTT `jkbms/debug` | no | yes |
 
 After a crash with the switch off, turn it on to get the reports: they were read at boot and are published then. Do it **before the next restart**, which discards the watchdog report (the panic report survives until an API log viewer reads it). `Min Free` and `Loop Stack Free` are lows since boot, so they are complete however late you turn it on. The crash handler and the task-watchdog hook stay installed: they only run during a crash.
 

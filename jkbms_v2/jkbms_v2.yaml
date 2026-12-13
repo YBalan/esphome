@@ -152,8 +152,7 @@ api: #For Home Assistant
   max_send_queue: 4
 
 # MQTT configuration (fill in your broker details)
-mqtt:    
-  id: mqtt_client
+mqtt:
   broker: ${mqtt_broker}
   username: ${mqtt_username}
   password: ${mqtt_password}
@@ -176,12 +175,10 @@ mqtt:
   idf_send_async: true
   # Don't mirror every log line to MQTT: it is one more publish per line, run on the
   # main loop. It is ON by default whenever topic_prefix is set, so it must be disabled
-  # with an empty key (a commented-out key leaves it enabled). A task-watchdog reset was
-  # caught blocked in log line -> MQTTClientComponent::on_log -> esp_mqtt_client_publish
-  # -> select() waiting for the broker socket (elf=02f8774d, 2026-11-20).
+  # with an empty key (a commented-out key leaves it enabled). On jbdbms_v2 a task-watchdog
+  # reset was caught blocked in log line -> MQTTClientComponent::on_log ->
+  # esp_mqtt_client_publish -> select() waiting for the broker socket (elf=02f8774d, 2026-11-20).
   log_topic:
-  # Log lines are mirrored to jkbms/debug (one publish per line) only while "BMS Diagnostics"
-  # is on: apply_diagnostics sets the level.
   keepalive: 30s
   # If you use HiveMQ Cloud (port 8883), add: certificate_authority: ...
 
@@ -1000,8 +997,6 @@ script:
           }
           const bool on = id(diagnostics).state;
           wdt_forensics::set_recording(on);
-          // The log mirror on jkbms/debug: one MQTT publish per log line.
-          id(mqtt_client).set_log_level(on ? ESPHOME_LOG_LEVEL : ESPHOME_LOG_LEVEL_NONE);
           PollingComponent *const pollers[] = {
               id(diag_refresh_tasks), id(diag_loop_beat),  id(debug_hub),
               id(diag_uptime),        id(loop_stack_free), id(heap_usable_free),
