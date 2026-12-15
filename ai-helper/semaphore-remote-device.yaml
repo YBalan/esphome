@@ -1,0 +1,17 @@
+# AI Helper semaphore (ESP32-C3) that ALSO takes its commands from an MQTT broker, so coding agents on another
+# machine (an AWS WorkSpace, a remote box) can drive it. It is semaphore-usb-device.yaml unchanged (USB COM port,
+# web page, Home Assistant, OTA all keep working) plus the MQTT channel of ai-helper-remote.yaml. The board needs
+# WiFi with internet access, but no PC: any USB charger powers it.
+#
+# Setup, once - the step-by-step guide is remote/README.md. In short: create a broker with two users, double-click
+# flash-remote.bat (installs ESPHome if needed, asks for the broker, writes the git-ignored secrets.yaml, flashes the board
+# over USB), then run install-remote.bat on the machine that runs the agents. By hand instead of flash-remote.bat: copy
+# secrets.example.yaml to secrets.yaml, fill it in and run  python -m esphome run semaphore-remote-device.yaml
+# WiFi: if the board is not on a network yet, join its AP "${ap_ssid}" (password "${ap_password}") and enter the network
+# in the captive portal; the credentials stay in flash across updates.
+substitutions:
+  mqtt_base: !secret mqtt_base
+
+packages:
+  usb_device: !include semaphore-usb-device.yaml
+  remote: !include ai-helper-remote.yaml

@@ -3,6 +3,8 @@ Builds the zip that installs the AI Helper hooks on another PC that only uses th
 COM port): ai-helper\dist\ai-helper-usb-only.zip. VS Code task: "AI Helper: zip USB-only installer".
 
   powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper\tools\make-usb-installer-zip.ps1 [-OutFile <path.zip>]
+  ... -Remote     the package for a machine WITHOUT the semaphore (AWS WorkSpace, remote box): install-remote.bat, which
+                  points the hooks at an MQTT broker (ai-helper\dist\ai-helper-remote.zip); see remote\README.md
 
 The zip has one folder, ai-helper-usb-only\, with install-usb-only.bat, set-idle.bat, claude-hooks\ (everything in the folder:
 the scripts, settings-hooks.json, install.ps1, README), copilot-hooks\ and a short README.txt. On the other PC:
@@ -11,7 +13,8 @@ Entries use forward slashes and the .bat gets Windows line endings whatever the 
 Works on Windows PowerShell 5.1. Keep this file ASCII.
 #>
 param(
-  [string]$OutFile
+  [string]$OutFile,
+  [switch]$Remote
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,12 +22,20 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $root = Split-Path -Parent $PSScriptRoot                 # ...\ai-helper
-if (-not $OutFile) { $OutFile = Join-Path $root 'dist\ai-helper-usb-only.zip' }
-$top  = 'ai-helper-usb-only'
+$top  = if ($Remote) { 'ai-helper-remote' } else { 'ai-helper-usb-only' }
+if (-not $OutFile) { $OutFile = Join-Path $root "dist\$top.zip" }
 
 # ---- what goes in --------------------------------------------------------------------------------------------
 $items = New-Object System.Collections.Generic.List[object]
-$items.Add(@{ from = (Join-Path $root 'install-usb-only.bat'); name = 'install-usb-only.bat' })
+if ($Remote) {
+  $items.Add(@{ from = (Join-Path $root 'install-remote.bat'); name = 'install-remote.bat' })
+  $items.Add(@{ from = (Join-Path $root 'install-remote.ps1'); name = 'install-remote.ps1' })
+  $items.Add(@{ from = (Join-Path $root 'diagnose-remote.bat'); name = 'diagnose-remote.bat' })
+  $items.Add(@{ from = (Join-Path $root 'diagnose-remote.ps1'); name = 'diagnose-remote.ps1' })
+  $items.Add(@{ from = (Join-Path $root 'remote\README.md'); name = 'remote/README.md' })
+} else {
+  $items.Add(@{ from = (Join-Path $root 'install-usb-only.bat'); name = 'install-usb-only.bat' })
+}
 $items.Add(@{ from = (Join-Path $root 'set-idle.bat'); name = 'set-idle.bat' })
 foreach ($dir in 'claude-hooks', 'copilot-hooks') {
   $base = Join-Path $root $dir
@@ -37,15 +48,31 @@ foreach ($dir in 'claude-hooks', 'copilot-hooks') {
 foreach ($i in $items) { if (-not (Test-Path $i.from)) { throw "Missing file: $($i.from)" } }
 
 # the files the two installers refuse to run without
-$required = 'install-usb-only.bat', 'set-idle.bat',
+$required = @($(if ($Remote) { 'install-remote.bat', 'install-remote.ps1' } else { 'install-usb-only.bat' })) + @(
+  'set-idle.bat',
   'claude-hooks/install.ps1', 'claude-hooks/settings-hooks.json', 'claude-hooks/ai-helper-status-sync.ps1',
   'claude-hooks/ai-helper-usage-sync.ps1', 'claude-hooks/ai-helper-usb.ps1',
-  'copilot-hooks/install.ps1', 'copilot-hooks/ai-helper.json'
+  'copilot-hooks/install.ps1', 'copilot-hooks/ai-helper.json')
 foreach ($need in $required) {
   if (-not ($items | Where-Object { $_.name -eq $need })) { throw "Not in the package: $need" }
 }
 
-$readme = @"
+$readme = if ($Remote) { @"
+AI Helper - hooks for a machine WITHOUT the semaphore (AWS WorkSpace, remote dev box)
+Built $(Get-Date -Format 'yyyy-MM-dd HH:mm') on $env:COMPUTERNAME
+
+The semaphore (ESP32-C3 flashed with semaphore-remote-device.yaml) sits on a desk with WiFi and listens to an MQTT
+broker; the hooks on this machine publish to the same broker. Full guide: remote\README.md.
+
+1. Extract this zip to any folder.
+2. Double-click install-remote.bat. It asks for the broker host, the PUBLISH-ONLY user name and password and the
+   topic base, installs the Claude Code and GitHub Copilot hooks, switches them to the mqtt transport and makes a
+   test (the light shows Reasoning for 3 seconds, then Idle).
+     install-remote.bat claude       only the Claude Code hooks   (also: copilot, codex)
+     install-remote.bat uninstall    back to the default transport
+   If the light does not react: double-click diagnose-remote.bat; it finds where the chain breaks.
+3. Restart Claude Code and Copilot sessions: hooks are read when a session starts.
+"@ } else { @"
 AI Helper - install for the USB semaphore only (ESP32-C3 on a COM port)
 Built $(Get-Date -Format 'yyyy-MM-dd HH:mm') on $env:COMPUTERNAME
 
@@ -67,7 +94,7 @@ Turning the light off without Home Assistant or the web page:
 Needs Windows PowerShell 5.1 (part of Windows 10/11). It is safe to run the installer again; the hooks and
 settings it replaces are first copied to %USERPROFILE%\.claude\backups and %USERPROFILE%\.copilot\backups.
 To go back to the WiFi webhook: reg delete HKCU\Environment /v AI_HELPER_TRANSPORT /f
-"@
+"@ }
 $readme = $readme -replace "`r?`n", "`r`n"
 
 # ---- write the zip -------------------------------------------------------------------------------------------
@@ -107,4 +134,4 @@ try {
 $size = [Math]::Round((Get-Item $OutFile).Length / 1KB, 1)
 Write-Host ''
 Write-Host "Wrote $OutFile ($size KB, $($names.Count) files)"
-Write-Host 'Copy it to the other PC, extract it, double-click install-usb-only.bat.'
+Write-Host ('Copy it to the other PC, extract it, double-click ' + $(if ($Remote) { 'install-remote.bat.' } else { 'install-usb-only.bat.' }))

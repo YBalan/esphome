@@ -9,8 +9,15 @@
 #   usb              USB only
 #   http             HTTP webhook only (the behaviour before the USB device existed)
 #   both             USB and HTTP, e.g. the USB semaphore and the WiFi device both on the desk
+#   mqtt             MQTT only: every command is published to an MQTT broker (config: ~\.ai-helper\mqtt.json, written by
+#                    install-workspace.bat) and a semaphore that is subscribed to it (semaphore-remote-device.yaml)
+#                    shows it. For a machine without the device, e.g. an AWS WorkSpace. Neither USB nor HTTP is tried.
 # The process environment wins; when it has no value the stored user value is used, so a setx takes effect in
 # sessions that are already running.
+# AI_HELPER_MQTT_CONFIG (environment, optional): path of the MQTT settings file, default ~\.ai-helper\mqtt.json
+#   {"host":"...","port":8883,"username":"...","password":"<ConvertFrom-SecureString text>","base":"ai-helper/<id>"}
+#   The password is DPAPI-encrypted for this Windows user (see ConvertTo-AiHelperProtectedText), so the file is useless elsewhere.
+#   Optional: "transport":"wss" (MQTT over WebSocket, default port 8884, "wsPath":"/mqtt") for networks that block 8883.
 # AI_HELPER_USB_SERIAL (environment, optional): the board's USB serial number (its MAC, any separators, e.g.
 #   34:CD:B0:D1:2E:5C) to use one specific board when several ESP32 boards with native USB are plugged in.
 #
@@ -29,7 +36,7 @@ function Get-AiHelperTransport {
     # by agent sessions that are already open, so fall back to the stored user value: the setting applies at once.
     try { $t = ([string][Environment]::GetEnvironmentVariable('AI_HELPER_TRANSPORT', 'User')).Trim().ToLowerInvariant() } catch {}
   }
-  if ($t -in @('usb', 'http', 'both')) { return $t }
+  if ($t -in @('usb', 'http', 'both', 'mqtt')) { return $t }
   return 'auto'
 }
 
@@ -42,6 +49,7 @@ function Test-AiHelperDelivered([string]$Via) {
   $usb  = $Via -like '*usb*'
   $http = $Via -like '*http*'
   switch (Get-AiHelperTransport) {
+    'mqtt' { return ($Via -like '*mqtt*') }
     'http' { return $http }
     'usb'  { return $usb }
     'both' { return ($http -and ($usb -or -not (Find-AiHelperUsbPort))) }
@@ -141,14 +149,244 @@ function Send-AiHelperUsb([string[]]$Lines, [int]$TimeoutMs = 1000) {
   }
 }
 
+# ---- MQTT transport (no dependencies: a minimal MQTT 3.1.1 publisher over TLS, or over WebSocket) ---------------------
+
+# The password is protected with Windows DPAPI (this user, this machine). It uses the .NET class directly, NOT
+# ConvertTo-/ConvertFrom-SecureString: when an agent is started from PowerShell 7, the hook's Windows PowerShell 5.1 inherits
+# PowerShell 7's PSModulePath, loads the wrong Microsoft.PowerShell.Security module and those cmdlets fail. The text format
+# (hex of the DPAPI blob of the UTF-16 password) is the one ConvertFrom-SecureString writes, so older files still work.
+function ConvertTo-AiHelperProtectedText([string]$Plain) {
+  Add-Type -AssemblyName System.Security
+  $bytes = [Text.Encoding]::Unicode.GetBytes($Plain)
+  $blob = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+  return (($blob | ForEach-Object { $_.ToString('x2') }) -join '')
+}
+
+function ConvertFrom-AiHelperProtectedText([string]$Hex) {
+  Add-Type -AssemblyName System.Security
+  $blob = New-Object byte[] ($Hex.Length / 2)
+  for ($i = 0; $i -lt $blob.Length; $i++) { $blob[$i] = [Convert]::ToByte($Hex.Substring(2 * $i, 2), 16) }
+  $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect($blob, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+  return [Text.Encoding]::Unicode.GetString($bytes)
+}
+
+# Returns $null when the settings cannot be used; $script:AiHelperMqttError then says why (it ends up in hook.log).
+function Get-AiHelperMqttConfig {
+  $script:AiHelperMqttError = ''
+  $path = ([string]$env:AI_HELPER_MQTT_CONFIG).Trim()
+  if (-not $path) { $path = Join-Path $env:USERPROFILE '.ai-helper\mqtt.json' }
+  if (-not (Test-Path -LiteralPath $path)) { $script:AiHelperMqttError = "file not found: $path"; return $null }
+  try {
+    $c = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
+    if (-not $c.host -or -not $c.base) { $script:AiHelperMqttError = 'host or base missing in the file'; return $null }
+    $password = ''
+    if ($c.password) { $password = ConvertFrom-AiHelperProtectedText ([string]$c.password) }
+    $wss = ([string]$c.transport).ToLowerInvariant() -eq 'wss'
+    return @{
+      host = [string]$c.host; wss = $wss
+      port = $(if ($c.port) { [int]$c.port } elseif ($wss) { 8884 } else { 8883 })
+      path = $(if ($c.wsPath) { [string]$c.wsPath } else { '/mqtt' })
+      username = [string]$c.username; password = $password; base = ([string]$c.base).Trim('/')
+    }
+  } catch { $script:AiHelperMqttError = "cannot read the settings: $($_.Exception.Message)"; return $null }
+}
+
+function ConvertTo-MqttString([string]$s) {
+  $b = [Text.Encoding]::UTF8.GetBytes($s)
+  return [byte[]](@([byte]($b.Length -shr 8), [byte]($b.Length -band 255)) + $b)
+}
+
+function ConvertTo-MqttPacket([byte]$FixedHeader, [byte[]]$Body) {
+  $len = New-Object System.Collections.Generic.List[byte]
+  $n = $Body.Length
+  do { $d = $n % 128; $n = [int][math]::Floor($n / 128); if ($n -gt 0) { $d = $d -bor 128 }; $len.Add([byte]$d) } while ($n -gt 0)
+  return [byte[]](@($FixedHeader) + $len.ToArray() + $Body)
+}
+
+# One command line of the hook protocol -> @{ topic; payload }, or $null for a line the broker has no use for.
+# Status words, usage and source each have a retained topic, so a semaphore that boots later shows the last state.
+function ConvertTo-AiHelperMqttMessage([string]$Line, [string]$Base) {
+  if ($Line -match '^(reasoning|need_user_action|allow_action|done|idle)$') { return @{ topic = "$Base/status"; payload = $Line } }
+  if ($Line -match '^usage (\d{1,3})$') { return @{ topic = "$Base/usage"; payload = $Matches[1] } }
+  if ($Line -match '^source (.{1,32})$') { return @{ topic = "$Base/source"; payload = $Matches[1] } }
+  return $null
+}
+
+# Opens the broker connection; returns @{ write = {bytes}; read = {count}; close = {} }.
+function Open-AiHelperMqttChannel($cfg, [int]$TimeoutMs) {
+  if ($cfg.wss) {
+    $ws = New-Object System.Net.WebSockets.ClientWebSocket
+    $ws.Options.AddSubProtocol('mqtt')
+    $cts = New-Object System.Threading.CancellationTokenSource($TimeoutMs)
+    $uri = [Uri]('wss://{0}:{1}{2}' -f $cfg.host, $cfg.port, $cfg.path)
+    $ws.ConnectAsync($uri, $cts.Token).Wait()
+    $pending = New-Object System.Collections.Generic.List[byte]
+    return @{
+      write = { param([byte[]]$b)
+        $seg = New-Object 'System.ArraySegment[byte]' (, $b)
+        $ws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Binary, $true, $cts.Token).Wait() }.GetNewClosure()
+      read = { param([int]$n)
+        while ($pending.Count -lt $n) {
+          $buf = New-Object byte[] 1024
+          $seg = New-Object 'System.ArraySegment[byte]' (, $buf)
+          $r = $ws.ReceiveAsync($seg, $cts.Token); $r.Wait()
+          if ($r.Result.Count -eq 0) { throw 'broker closed the connection' }
+          $pending.AddRange([byte[]]$buf[0..($r.Result.Count - 1)])
+        }
+        $out = $pending.GetRange(0, $n).ToArray(); $pending.RemoveRange(0, $n); return , $out }.GetNewClosure()
+      close = { try { $ws.Dispose() } catch {} }.GetNewClosure()
+    }
+  }
+
+  $tcp = New-Object System.Net.Sockets.TcpClient
+  $ar = $tcp.BeginConnect($cfg.host, $cfg.port, $null, $null)
+  if (-not $ar.AsyncWaitHandle.WaitOne($TimeoutMs)) { $tcp.Close(); throw "connect to $($cfg.host):$($cfg.port) timed out" }
+  $tcp.EndConnect($ar)
+  $ssl = New-Object System.Net.Security.SslStream($tcp.GetStream(), $false)
+  $ssl.ReadTimeout = $TimeoutMs; $ssl.WriteTimeout = $TimeoutMs
+  $ssl.AuthenticateAsClient($cfg.host, ([System.Security.Cryptography.X509Certificates.X509CertificateCollection]$null), [System.Security.Authentication.SslProtocols]::Tls12, $false)
+  return @{
+    write = { param([byte[]]$b) $ssl.Write($b, 0, $b.Length); $ssl.Flush() }.GetNewClosure()
+    read = { param([int]$n)
+      $out = New-Object byte[] $n; $got = 0
+      while ($got -lt $n) {
+        $k = $ssl.Read($out, $got, $n - $got)
+        if ($k -le 0) { throw 'broker closed the connection' }
+        $got += $k
+      }
+      return , $out }.GetNewClosure()
+    close = { try { $ssl.Dispose(); $tcp.Close() } catch {} }.GetNewClosure()
+  }
+}
+
+# Opens the broker connection and logs in. Returns @{ ok; detail; channel } (channel is $null unless ok).
+function Connect-AiHelperMqtt($cfg, [int]$TimeoutMs = 4000) {
+  $channel = $null
+  try {
+    $channel = Open-AiHelperMqttChannel $cfg $TimeoutMs
+    $flags = 0x02
+    if ($cfg.username) { $flags = $flags -bor 0x80 }
+    if ($cfg.username -and $cfg.password) { $flags = $flags -bor 0x40 }
+    $body = [byte[]](@(0, 4, 0x4D, 0x51, 0x54, 0x54, 4, [byte]$flags, 0, 10) + (ConvertTo-MqttString ('aih-' + [guid]::NewGuid().ToString('N').Substring(0, 12))))
+    if ($cfg.username) { $body = [byte[]]($body + (ConvertTo-MqttString $cfg.username)) }
+    if ($cfg.username -and $cfg.password) { $body = [byte[]]($body + (ConvertTo-MqttString $cfg.password)) }
+    & $channel.write (ConvertTo-MqttPacket 0x10 $body)
+    $ack = & $channel.read 4
+    if ($ack[0] -ne 0x20 -or $ack[3] -ne 0) {
+      $why = switch ([int]$ack[3]) { 4 { 'bad user name or password' } 5 { 'not authorized' } default { "connack $($ack[3])" } }
+      try { & $channel.close } catch {}
+      return @{ ok = $false; detail = "mqtt: $why"; channel = $null }
+    }
+    return @{ ok = $true; detail = 'connected'; channel = $channel }
+  } catch {
+    $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }
+    if ($channel) { try { & $channel.close } catch {} }
+    return @{ ok = $false; detail = "mqtt error: $($e.Message)"; channel = $null }
+  }
+}
+
+function Read-AiHelperMqttPacket($channel) {
+  $header = (& $channel.read 1)[0]
+  $len = 0; $mult = 1
+  do { $b = (& $channel.read 1)[0]; $len += ($b -band 127) * $mult; $mult *= 128 } while ($b -band 128)
+  $body = [byte[]]@()
+  if ($len -gt 0) { $body = & $channel.read $len }
+  return @{ header = $header; body = $body }
+}
+
+# Reads the retained "<base>/device/status" message the semaphore publishes (online / offline), so a setup can tell
+# whether the board is really connected to the broker under this topic base.
+# Returns @{ state = 'online'|'offline'|'unknown'; detail = text }.
+function Get-AiHelperMqttDeviceState($cfg, [int]$TimeoutMs = 6000) {
+  $conn = Connect-AiHelperMqtt $cfg $TimeoutMs
+  if (-not $conn.ok) { return @{ state = 'unknown'; detail = $conn.detail } }
+  $channel = $conn.channel
+  try {
+    $topic = "$($cfg.base)/device/status"
+    & $channel.write (ConvertTo-MqttPacket 0x82 ([byte[]](@(0, 1) + (ConvertTo-MqttString $topic) + @(1))))
+    for ($i = 0; $i -lt 4; $i++) {
+      $pkt = Read-AiHelperMqttPacket $channel
+      $type = $pkt.header -band 0xF0
+      if ($type -eq 0x90) {
+        if ($pkt.body[2] -eq 0x80) { return @{ state = 'unknown'; detail = 'this user may not subscribe to the device status topic' } }
+      } elseif ($type -eq 0x30) {
+        $tlen = $pkt.body[0] * 256 + $pkt.body[1]
+        $name = [Text.Encoding]::UTF8.GetString($pkt.body, 2, $tlen)
+        $skip = 2 + $tlen + $(if (($pkt.header -band 0x06) -ne 0) { 2 } else { 0 })
+        $payload = [Text.Encoding]::UTF8.GetString($pkt.body, $skip, $pkt.body.Length - $skip)
+        if ($name -eq $topic) { return @{ state = $(if ($payload -eq 'online') { 'online' } else { 'offline' }); detail = $payload } }
+      }
+    }
+    return @{ state = 'unknown'; detail = 'no status message' }
+  } catch {
+    return @{ state = 'unknown'; detail = 'no status message (the semaphore never connected under this topic base?)' }
+  } finally {
+    try { & $channel.write ([byte[]](0xE0, 0)) } catch {}
+    try { & $channel.close } catch {}
+  }
+}
+
+# Publishes command lines (the same lines Send-AiHelperUsb writes) to the broker, QoS 1 and retained, over one short
+# connection. Returns @{ ok = bool; detail = text }. A "usage"/"source" line whose value was published less than
+# 10 minutes ago is not sent again: the hooks repeat them on every turn.
+function Send-AiHelperMqtt([string[]]$Lines, [int]$TimeoutMs = 4000) {
+  $cfg = Get-AiHelperMqttConfig
+  if (-not $cfg) { return @{ ok = $false; detail = "no mqtt config ($script:AiHelperMqttError; USERPROFILE=$env:USERPROFILE)" } }
+  $channel = $null
+  try {
+    $cacheFile = Join-Path $env:TEMP 'ai-helper-status-hooks\mqtt-last.txt'
+    $last = @{}
+    if ((Test-Path $cacheFile) -and ((Get-Item $cacheFile).LastWriteTime -gt (Get-Date).AddMinutes(-10))) {
+      foreach ($l in @(Get-Content $cacheFile)) { $k = ([string]$l).Split(' ')[0]; if ($k) { $last[$k] = $l } }
+    }
+    $messages = @()
+    foreach ($l in $Lines) {
+      $k = ([string]$l).Split(' ')[0]
+      if (($k -eq 'usage' -or $k -eq 'source') -and $last[$k] -ceq $l) { continue }
+      $m = ConvertTo-AiHelperMqttMessage $l $cfg.base
+      if ($m) { $messages += , @($l, $m) }
+    }
+    if ($messages.Count -eq 0) { return @{ ok = $true; detail = 'unchanged' } }
+
+    $conn = Connect-AiHelperMqtt $cfg $TimeoutMs
+    if (-not $conn.ok) { return @{ ok = $false; detail = $conn.detail } }
+    $channel = $conn.channel
+
+    $id = 0
+    foreach ($pair in $messages) {
+      $m = $pair[1]; $id++
+      $pub = [byte[]](@((ConvertTo-MqttString $m.topic) + @([byte]($id -shr 8), [byte]($id -band 255)) + [Text.Encoding]::UTF8.GetBytes($m.payload)))
+      & $channel.write (ConvertTo-MqttPacket 0x33 $pub)       # PUBLISH, QoS 1, retain
+      $puback = & $channel.read 4
+      if ($puback[0] -ne 0x40) { return @{ ok = $false; detail = "mqtt: no PUBACK ($($puback[0]))" } }
+    }
+    try { & $channel.write ([byte[]](0xE0, 0)) } catch {}
+
+    foreach ($pair in $messages) { $k = ([string]$pair[0]).Split(' ')[0]; if ($k -eq 'usage' -or $k -eq 'source') { $last[$k] = $pair[0] } }
+    New-Item -ItemType Directory -Path (Split-Path -Parent $cacheFile) -Force | Out-Null
+    Set-Content -Path $cacheFile -Value @($last.Values)
+    return @{ ok = $true; detail = 'mqtt' }
+  } catch {
+    $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }
+    return @{ ok = $false; detail = "mqtt error: $($e.Message)" }
+  } finally {
+    if ($channel) { try { & $channel.close } catch {} }
+  }
+}
+
 # Delivers one update over the transports AI_HELPER_TRANSPORT asks for. $Http is a script block that returns
-# $true when the webhook call worked. Returns @{ sent = bool; via = 'usb'|'http'|'usb+http'|''; why = text }.
+# $true when the webhook call worked. Returns @{ sent = bool; via = 'usb'|'http'|'mqtt'|'usb+http'|''; why = text }.
 function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http) {
   $mode = Get-AiHelperTransport
   $via = New-Object System.Collections.Generic.List[string]
   $why = New-Object System.Collections.Generic.List[string]
 
-  if ($mode -ne 'http') {
+  if ($mode -eq 'mqtt') {
+    $mq = Send-AiHelperMqtt -Lines $UsbLines
+    if ($mq.ok) { $via.Add('mqtt') } else { $why.Add("mqtt: $($mq.detail)") }
+  }
+
+  if ($mode -ne 'http' -and $mode -ne 'mqtt') {
     $usb = Send-AiHelperUsb -Lines $UsbLines
     if ($usb.ok) { $via.Add('usb') } else { $why.Add("usb: $($usb.detail)") }
   }

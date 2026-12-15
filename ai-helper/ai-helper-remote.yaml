@@ -1,0 +1,80 @@
+# Remote command channel for the semaphore: the device subscribes to an MQTT broker over TLS, so coding agents that run
+# on ANOTHER machine (an AWS WorkSpace, a remote dev box, a container) can drive it without any USB cable, VPN or
+# open port. The hooks side is the "mqtt" transport of claude-hooks/ai-helper-usb.ps1 (AI_HELPER_TRANSPORT=mqtt).
+#
+# Use it through semaphore-remote-device.yaml (the USB device plus this package). It needs these ids from the other
+# packages: sem_ai_status_select, sem_usage_remaining, sem_usage_source (ai-helper-semaphore.yaml) and
+# usb_activity_blink (ai-helper-usb-serial.yaml, the board's LED that flashes on every command).
+#
+# Topics (<base> is the secret mqtt_base, e.g. ai-helper/3f9a1c...; one per user/device):
+#   <base>/status   idle | reasoning | done | need_user_action | allow_action     (retained, QoS 1)
+#   <base>/usage    0-100                                                         (retained, QoS 1)
+#   <base>/source   text, up to 32 characters                                     (retained, QoS 1)
+#   <base>/device/status   online | offline    published by this device (birth / last will)
+# Retained, so the light shows the last state after a reboot or a WiFi drop. Every payload is validated like a line of
+# the USB protocol; anything else is logged and dropped, so the broker can never make the device do more than that.
+#
+# Needs in secrets.yaml (see secrets.example.yaml): mqtt_broker, mqtt_username, mqtt_password, mqtt_base.
+# The broker certificate is verified against ESP-IDF's certificate bundle (no certificate to paste for EMQX Cloud,
+# a Let's Encrypt broker, your own Mosquitto, ...).
+mqtt:
+  broker: !secret mqtt_broker
+  port: 8883
+  username: !secret mqtt_username
+  password: !secret mqtt_password
+  verify_ssl: true
+  client_id: ${device_name}
+  # The device is controlled from the hooks, not discovered by Home Assistant (the native API still works for HA).
+  discovery: false
+  topic_prefix: ${mqtt_base}/device
+  # Do not stream the device log into the broker (on by default): it would need publish rights and sends noise.
+  log_topic:
+  # Like the WiFi and API settings of this project: never reboot because the broker is unreachable for a while; the
+  # client reconnects by itself.
+  reboot_timeout: 0s
+  on_message:
+    - topic: ${mqtt_base}/status
+      qos: 1
+      then:
+        - lambda: |-
+            const char *option = ai_helper::usb_serial::status_option_for(x);
+            if (option == nullptr) {
+              ESP_LOGW("remote", "status: unknown payload dropped");
+              return;
+            }
+            ESP_LOGI("remote", "status %s", x.c_str());
+            id(sem_ai_status_select).make_call().set_option(option).perform();
+            id(usb_activity_blink).execute();
+
+    - topic: ${mqtt_base}/usage
+      qos: 1
+      then:
+        - lambda: |-
+            // digits only, 0-100
+            bool valid = !x.empty() && x.size() <= 3;
+            for (char c : x) valid = valid && (c >= '0' && c <= '9');
+            const int value = valid ? atoi(x.c_str()) : -1;
+            if (value < 0 || value > 100) {
+              ESP_LOGW("remote", "usage: payload dropped (0-100 expected)");
+              return;
+            }
+            ESP_LOGI("remote", "usage %d", value);
+            id(sem_usage_remaining).make_call().set_value(value).perform();
+            id(usb_activity_blink).execute();
+
+    - topic: ${mqtt_base}/source
+      qos: 1
+      then:
+        - lambda: |-
+            bool valid = !x.empty() && x.size() <= 32;
+            for (char c : x) valid = valid && (std::isalnum((unsigned char) c) || c == ' ' || c == '.' || c == '_' || c == '+' || c == '-');
+            if (!valid) {
+              ESP_LOGW("remote", "source: payload dropped");
+              return;
+            }
+            ESP_LOGI("remote", "source %s", x.c_str());
+            // Skip a no-op write (ESPHome's template text logs a misleading "too long to save" warning for it).
+            if (id(sem_usage_source).state != x) {
+              id(sem_usage_source).make_call().set_value(x).perform();
+            }
+            id(usb_activity_blink).execute();

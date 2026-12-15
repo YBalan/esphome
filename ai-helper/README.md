@@ -41,6 +41,10 @@ Common electronics for both modules:
 | [`semaphore-device.yaml`](semaphore-device.yaml) | Standalone semaphore-only build (`ai-semaphore` device) |
 | [`semaphore-usb-device.yaml`](semaphore-usb-device.yaml) | Semaphore on an **ESP32-C3 plugged into the PC by USB** (`ai-semaphore-usb` device): the hooks drive it over a COM port — see [USB semaphore](#usb-semaphore-esp32-c3) |
 | [`ai-helper-usb-serial.yaml`](ai-helper-usb-serial.yaml) / [`.h`](ai-helper-usb-serial.h) | USB command channel package for the C3 build: line protocol over the USB Serial/JTAG port |
+| [`semaphore-remote-device.yaml`](semaphore-remote-device.yaml) / [`ai-helper-remote.yaml`](ai-helper-remote.yaml) | The USB semaphore **plus an MQTT channel**: the board subscribes to a broker over WiFi, so agents on another machine (AWS WorkSpace, remote box) can drive it with no USB cable - see [Remote semaphore](#remote-semaphore-agents-on-another-machine) |
+| [`flash-remote.bat`](flash-remote.bat) / [`flash-remote.ps1`](flash-remote.ps1) | Double-click flasher for the remote semaphore: installs ESPHome if needed, asks for the broker, writes `secrets.yaml`, builds and flashes the board |
+| [`install-remote.bat`](install-remote.bat) / [`install-remote.ps1`](install-remote.ps1) | Hook install for the machine WITHOUT the device: hooks + the `mqtt` transport + a test. Guide: [`remote/README.md`](remote/README.md) |
+| [`secrets.example.yaml`](secrets.example.yaml) | Template of `secrets.yaml` (git-ignored) with the MQTT settings the remote build needs |
 | [`mouse-mover-device.yaml`](mouse-mover-device.yaml) | Standalone mouse-mover-only build (`mouse-mover` device) |
 | [`ai-helper-common.yaml`](ai-helper-common.yaml) | Shared package: logger, OTA, API, time, WiFi/AP, captive portal, web server, `http_request`, Restart / WiFi Forget buttons, Reset Reason and WiFi name/RSSI/channel sensors |
 | [`ai-helper-crashdiag.yaml`](ai-helper-crashdiag.yaml) | Crash diagnostics for the combined build, with `panic_capture.h`, `wdt_forensics.h`, `elf_archive/` and `tools/decode_panic.py` — see [Crash diagnostics](#crash-diagnostics) |
@@ -116,6 +120,23 @@ Set one for every session with `setx AI_HELPER_TRANSPORT both`. The scripts read
 3. Every later update over WiFi: `esphome run semaphore-usb-device.yaml --device ai-semaphore-usb.local --no-logs`. It leaves the COM port free for the hooks. ESPHome's safe mode keeps OTA reachable after a boot loop; note that a series of quick restarts (several resets within a minute while testing) counts towards it.
 
 Build and flash from PowerShell or cmd, not Git Bash (ESPHome's ESP-IDF installer refuses to run there). The `api: reboot_timeout` is `0s` in this build: the hooks do not need Home Assistant, and the common 5 min value would reboot the device whenever Home Assistant is down.
+
+## Remote semaphore (agents on another machine)
+
+The USB semaphore needs the agent and the board on one PC. For agents that run elsewhere (an AWS WorkSpace, whose client
+cannot redirect a COM port; a remote dev box) there is a second setup, chosen per machine, that leaves the USB one as it is:
+
+| Where the agents run | Setup |
+|---|---|
+| on the PC the board is plugged into | USB: `install-usb-only.bat` (as before) |
+| on another machine | Remote: flash [`semaphore-remote-device.yaml`](semaphore-remote-device.yaml) once, run `install-remote.bat` on that machine |
+
+The board joins your WiFi and subscribes to an MQTT broker (TLS, user/password, certificate verified); the hooks publish
+each status there (`AI_HELPER_TRANSPORT=mqtt`, a dependency-free MQTT client in [`ai-helper-usb.ps1`](claude-hooks/ai-helper-usb.ps1),
+over port 8883 or WebSocket on 8884). Nothing runs in the background on the agent machine and nothing is opened inbound.
+The device accepts only the fixed command set of the USB protocol. Step by step (broker, flashing, WiFi setup AP, the
+install, troubleshooting): **[`remote/README.md`](remote/README.md)**. The package for the agent machine:
+`powershell -File tools\make-usb-installer-zip.ps1 -Remote` writes `dist/ai-helper-remote.zip`.
 
 ## Mouse mover module
 
