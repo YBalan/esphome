@@ -4,12 +4,13 @@ Do not run this file directly: double-click flash-remote.bat.
 
 What it does, so you do not have to:
   1. finds Python and installs ESPHome for your user if it is missing (pip install --user esphome)
-  2. asks for the broker address and the DEVICE user name and password, makes up the secret topic base and writes
-     secrets.yaml next to this file (git-ignored). Run again: it offers to keep what is there.
+  2. asks for the broker address and the DEVICE user name and password, makes up the secret topic base and a password
+     for firmware updates over WiFi, and writes them into secrets.yaml next to this file (git-ignored; other entries of
+     an existing file are kept). Run again: it offers to keep what is there, and a topic base that exists is never changed.
   3. builds the firmware (the first build downloads the toolchain, 10-20 minutes; later ones take a minute) and
      flashes the board on its COM port
   4. prints the topic base: the install on the agent machine asks for it (also copied to the clipboard)
-Needs Windows PowerShell 5.1 and Python 3.10+ (https://www.python.org/downloads/ or: winget install Python.Python.3.13).
+Needs Windows PowerShell 5.1 and Python 3.12+ (https://www.python.org/downloads/ or: winget install Python.Python.3.13).
 Keep this file ASCII.
 #>
 param(
@@ -37,8 +38,8 @@ elseif (Get-Command py -ErrorAction SilentlyContinue) { $py = @('py', '-3') }
 elseif (Get-Command python -ErrorAction SilentlyContinue) { $py = @('python') }
 else { Stop-Here "Python is not installed. Install it (https://www.python.org/downloads/ - tick 'Add python.exe to PATH', or run: winget install Python.Python.3.13), then double-click flash-remote.bat again." }
 $pyArgs = @($py | Select-Object -Skip 1)
-& $py[0] @pyArgs -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)" 2>&1 | Out-Null
-if ($LASTEXITCODE -ne 0) { Stop-Here 'Python 3.10 or newer is needed.' }
+& $py[0] @pyArgs -c "import sys; sys.exit(0 if sys.version_info >= (3,12) else 1)" 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) { Stop-Here 'Python 3.12 or newer is needed (ESPHome requires it). Install it (https://www.python.org/downloads/ or: winget install Python.Python.3.13), then double-click flash-remote.bat again.' }
 
 & $py[0] @pyArgs -m esphome version 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0) {
@@ -55,13 +56,48 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host ('ESPHome ' + ((& $py[0] @pyArgs -m esphome version 2>&1) -join ' '))
 
 # ---- 2. secrets.yaml -----------------------------------------------------------------------------------------
+# Value of a top-level "name: value" line of secrets.yaml: single-quoted ('' is a quote), double-quoted or plain, with an
+# end-of-line "# comment" dropped. The file is UTF-8 (Select-String would read it as ANSI in Windows PowerShell 5.1).
 function Read-Secret([string]$name) {
-  if (-not (Test-Path $secretsFile)) { return $null }
-  $m = Select-String -Path $secretsFile -Pattern ('^{0}:\s*(.+?)\s*$' -f $name) | Select-Object -First 1
+  if (-not (Test-Path -LiteralPath $secretsFile)) { return $null }
+  $m = Select-String -LiteralPath $secretsFile -Encoding UTF8 -Pattern ('^{0}:\s*(.+?)\s*$' -f [regex]::Escape($name)) | Select-Object -First 1
   if (-not $m) { return $null }
-  return $m.Matches[0].Groups[1].Value.Trim().Trim('"').Trim("'")
+  $raw = $m.Matches[0].Groups[1].Value
+  if ($raw -match "^'((?:[^']|'')*)'\s*(?:#.*)?$") { return $Matches[1].Replace("''", "'") }
+  if ($raw -match '^"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$') { return ($Matches[1] -replace '\\(["\\])', '$1') }
+  return ($raw -replace '\s+#.*$', '').Trim()
 }
 function ConvertTo-YamlText([string]$s) { return "'" + ($s -replace "'", "''") + "'" }
+
+# Random text of letters and digits (not guessable: bytes from the system generator).
+function New-RandomText([int]$length) {
+  $chars = 'abcdefghijklmnopqrstuvwxyz0123456789'.ToCharArray()
+  $bytes = New-Object byte[] $length
+  $rng = New-Object System.Security.Cryptography.RNGCryptoServiceProvider; $rng.GetBytes($bytes); $rng.Dispose()
+  return (-join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] }))
+}
+
+# Writes the given entries into secrets.yaml without touching anything else in it: an entry that is there is replaced in
+# place, a new one is added at the end, and every other line (other secrets, comments) stays as it is.
+function Set-Secrets([System.Collections.Specialized.OrderedDictionary]$values) {
+  $nl = "`r`n"
+  $lines = New-Object System.Collections.Generic.List[string]
+  if (Test-Path -LiteralPath $secretsFile) {
+    $existing = [IO.File]::ReadAllText($secretsFile, (New-Object System.Text.UTF8Encoding($false)))
+    if ($existing -notmatch "`r`n" -and $existing -match "`n") { $nl = "`n" }
+    $lines.AddRange([string[]]@($existing -split '\r?\n'))
+    if ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq '') { $lines.RemoveAt($lines.Count - 1) }
+  } else {
+    $lines.Add("# Written by flash-remote.ps1. Git-ignored. Holds the DEVICE's broker password: do not share this file.")
+  }
+  foreach ($k in $values.Keys) {
+    $entry = '{0}: {1}' -f $k, (ConvertTo-YamlText ([string]$values[$k]))
+    $at = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match ('^{0}:' -f [regex]::Escape($k))) { $at = $i; break } }
+    if ($at -ge 0) { $lines[$at] = $entry } else { $lines.Add($entry) }
+  }
+  [IO.File]::WriteAllText($secretsFile, (($lines -join $nl) + $nl), (New-Object System.Text.UTF8Encoding($false)))
+}
 
 # Logs in to the broker with these details; returns $null when it works, else a message. Run BEFORE secrets.yaml is
 # written and before the long build, so a mistyped address is caught in seconds, not after the flash.
@@ -77,6 +113,8 @@ function Test-BrokerLogin([string]$brokerHost, [string]$user, [string]$pass) {
 
 $keep = $false
 $oldHost = Read-Secret 'mqtt_broker'; $oldUser = Read-Secret 'mqtt_username'; $oldBase = Read-Secret 'mqtt_base'; $oldPass = Read-Secret 'mqtt_password'
+$oldOta = Read-Secret 'ota_password'
+$baseOk = { param($b) $b -and $b -match '^[A-Za-z0-9/_-]{8,80}$' -and $b -notmatch 'change-me' }
 if ($oldHost -and $oldHost -notmatch 'x{4,}|change-me' -and $oldBase -and $oldBase -notmatch 'change-me' -and
     $oldPass -and $oldPass -notmatch 'change-me|PUT-THE' -and -not $Broker) {
   Write-Host ''
@@ -87,6 +125,12 @@ if ($oldHost -and $oldHost -notmatch 'x{4,}|change-me' -and $oldBase -and $oldBa
     $problem = Test-BrokerLogin $oldHost $oldUser $oldPass
     if ($problem) { Write-Host "These details do not work ($problem). Please enter them again." -ForegroundColor Yellow; $keep = $false }
   }
+}
+# Firmware updates over WiFi need a password (see semaphore-remote-device.yaml): make one if the file has none yet.
+if ($keep -and (-not $oldOta -or $oldOta -match 'change-me')) {
+  $oldOta = New-RandomText 24
+  Set-Secrets ([ordered]@{ ota_password = $oldOta })
+  Write-Host 'Added a password for firmware updates over WiFi (ota_password) to secrets.yaml.'
 }
 if (-not $keep) {
   Write-Host ''
@@ -103,15 +147,12 @@ if (-not $keep) {
   if ($problem) { Stop-Here "Cannot log in to the broker: $problem. Check the address (copy it exactly from the EMQX page), the user name and the password, then run flash-remote.bat again. Nothing was changed." }
   Write-Host 'Broker login works.'
 
-  $chars = 'abcdefghijklmnopqrstuvwxyz0123456789'.ToCharArray()
-  $bytes = New-Object byte[] 24
-  $rng = New-Object System.Security.Cryptography.RNGCryptoServiceProvider; $rng.GetBytes($bytes); $rng.Dispose()
-  $base = 'ai-helper/' + (-join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] }))
+  # The topic base is part of the access control and is already in the hooks installs: keep an existing one when only
+  # the broker or the credentials change.
+  $base = if (& $baseOk $oldBase) { $oldBase } else { 'ai-helper/' + (New-RandomText 24) }
+  $ota = if ($oldOta -and $oldOta -notmatch 'change-me') { $oldOta } else { New-RandomText 24 }
 
-  $text = "# Written by flash-remote.ps1. Git-ignored. Holds the DEVICE's broker password: do not share this file.`r`n" +
-          "mqtt_broker: $(ConvertTo-YamlText $Broker)`r`nmqtt_username: $(ConvertTo-YamlText $Username)`r`n" +
-          "mqtt_password: $(ConvertTo-YamlText $plain)`r`nmqtt_base: $(ConvertTo-YamlText $base)`r`n"
-  [IO.File]::WriteAllText($secretsFile, $text, (New-Object System.Text.UTF8Encoding($false)))
+  Set-Secrets ([ordered]@{ mqtt_broker = $Broker; mqtt_username = $Username; mqtt_password = $plain; mqtt_base = $base; ota_password = $ota })
   Write-Host 'secrets.yaml written.'
   $oldBase = $base
 }

@@ -29,6 +29,7 @@ text_sensor:
 
 ota:
   - platform: esphome
+    id: ota_esphome
 
 time:
   - platform: sntp

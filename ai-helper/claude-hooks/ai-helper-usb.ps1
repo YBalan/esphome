@@ -72,12 +72,14 @@ function Get-AiHelperTransport {
 # covers every device the current transport wants, so the same status need not be sent again. With "both" the HTTP
 # device must have got it too (a status that only reached USB is sent again), and a USB device that is not plugged in
 # is not waited for. With "auto" either one is enough, except that a status that only reached HTTP is sent again once
-# the USB device is there to take it.
+# the USB device is there to take it. With "mqtt" a repeat is never skipped here: the retained status on the broker can
+# have been changed since (by the board itself, or by an agent on another machine under the same topic base), so each
+# hook publishes, and Send-AiHelperMqtt only coalesces a burst of identical updates (see there).
 function Test-AiHelperDelivered([string]$Via) {
   $usb  = $Via -like '*usb*'
   $http = $Via -like '*http*'
   switch (Get-AiHelperTransport) {
-    'mqtt' { return ($Via -like '*mqtt*') }
+    'mqtt' { return $false }
     'http' { return $http }
     'usb'  { return $usb }
     'both' { return ($http -and ($usb -or -not (Find-AiHelperUsbPort))) }
@@ -309,6 +311,8 @@ function ConvertTo-AiHelperMqttMessage([string]$Line, [string]$Base) {
 # Opens the broker connection; returns @{ write = {bytes}; read = {count}; close = {} }.
 function Open-AiHelperMqttChannel($cfg, [int]$TimeoutMs) {
   if ($cfg.wss) {
+    # Windows PowerShell 5.1 (.NET Framework) may not offer TLS 1.2 by default for a WebSocket handshake.
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
     $ws = New-Object System.Net.WebSockets.ClientWebSocket
     $ws.Options.AddSubProtocol('mqtt')
     $cts = New-Object System.Threading.CancellationTokenSource($TimeoutMs)
@@ -332,18 +336,26 @@ function Open-AiHelperMqttChannel($cfg, [int]$TimeoutMs) {
     }
   }
 
+  # One deadline for the whole exchange (TCP connect, TLS handshake, login, every read and write): each blocking call gets
+  # only the time that is left, so a slow or stalled broker cannot hold a hook for several times $TimeoutMs.
+  $clock = [System.Diagnostics.Stopwatch]::StartNew()
+  $left = { $r = $TimeoutMs - [int]$clock.ElapsedMilliseconds; if ($r -le 0) { throw "timed out after $TimeoutMs ms" }; return $r }.GetNewClosure()
   $tcp = New-Object System.Net.Sockets.TcpClient
   $ar = $tcp.BeginConnect($cfg.host, $cfg.port, $null, $null)
-  if (-not $ar.AsyncWaitHandle.WaitOne($TimeoutMs)) { $tcp.Close(); throw "connect to $($cfg.host):$($cfg.port) timed out" }
+  if (-not $ar.AsyncWaitHandle.WaitOne((& $left))) { $tcp.Close(); throw "connect to $($cfg.host):$($cfg.port) timed out" }
   $tcp.EndConnect($ar)
-  $ssl = New-Object System.Net.Security.SslStream($tcp.GetStream(), $false)
-  $ssl.ReadTimeout = $TimeoutMs; $ssl.WriteTimeout = $TimeoutMs
+  $ns = $tcp.GetStream()
+  $ssl = New-Object System.Net.Security.SslStream($ns, $false)
+  # the handshake reads and writes through the underlying stream, whose timeouts apply to it
+  $ms = & $left
+  $ns.ReadTimeout = $ms; $ns.WriteTimeout = $ms; $ssl.ReadTimeout = $ms; $ssl.WriteTimeout = $ms
   $ssl.AuthenticateAsClient($cfg.host, ([System.Security.Cryptography.X509Certificates.X509CertificateCollection]$null), [System.Security.Authentication.SslProtocols]::Tls12, $false)
   return @{
-    write = { param([byte[]]$b) $ssl.Write($b, 0, $b.Length); $ssl.Flush() }.GetNewClosure()
+    write = { param([byte[]]$b) $ms = & $left; $ssl.WriteTimeout = $ms; $ssl.Write($b, 0, $b.Length); $ssl.Flush() }.GetNewClosure()
     read = { param([int]$n)
       $out = New-Object byte[] $n; $got = 0
       while ($got -lt $n) {
+        $ssl.ReadTimeout = (& $left)
         $k = $ssl.Read($out, $got, $n - $got)
         if ($k -le 0) { throw 'broker closed the connection' }
         $got += $k
@@ -420,23 +432,46 @@ function Get-AiHelperMqttDeviceState($cfg, [int]$TimeoutMs = 6000) {
   }
 }
 
+# What a line is cached under: "usage", "source" or (any status word) "status".
+function Get-AiHelperMqttCacheKey([string]$Line) {
+  $w = ([string]$Line).Split(' ')[0]
+  if ($w -eq 'usage' -or $w -eq 'source') { return $w }
+  return 'status'
+}
+
+# The last-published cache belongs to one destination (broker, port, transport, path and topic base): after a switch to
+# another broker or base nothing counts as "already published".
+function Get-AiHelperMqttCacheName($cfg) {
+  $text = '{0}|{1}|{2}|{3}|{4}' -f $cfg.host, $cfg.port, $cfg.wss, $cfg.path, $cfg.base
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try { $hash = ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString('x2') }) -join '' } finally { $sha.Dispose() }
+  return 'mqtt-last-' + $hash.Substring(0, 16) + '.txt'
+}
+
 # Publishes command lines (the same lines Send-AiHelperUsb writes) to the broker, QoS 1 and retained, over one short
-# connection. Returns @{ ok = bool; detail = text }. A "usage"/"source" line whose value was published less than
-# 10 minutes ago is not sent again: the hooks repeat them on every turn.
+# connection. Returns @{ ok = bool; detail = text }. The hooks repeat "usage" and "source" on every turn, so a line
+# that was published to this destination less than 10 minutes ago is not sent again; a status is skipped only when the
+# same word went out less than 5 seconds ago (a burst of hooks), because the retained status can be changed from other
+# places (the board, another machine). Every entry has its own time, and only what was really published is refreshed.
 function Send-AiHelperMqtt([string[]]$Lines, [int]$TimeoutMs = 4000) {
   $cfg = Get-AiHelperMqttConfig
   if (-not $cfg) { return @{ ok = $false; detail = "no mqtt config ($script:AiHelperMqttError; home=$(Get-AiHelperHome))" } }
   $channel = $null
   try {
-    $cacheFile = Join-Path (Join-Path (Get-AiHelperTempDir) 'ai-helper-status-hooks') 'mqtt-last.txt'
-    $last = @{}
-    if ((Test-Path $cacheFile) -and ((Get-Item $cacheFile).LastWriteTime -gt (Get-Date).AddMinutes(-10))) {
-      foreach ($l in @(Get-Content $cacheFile)) { $k = ([string]$l).Split(' ')[0]; if ($k) { $last[$k] = $l } }
+    $cacheFile = Join-Path (Join-Path (Get-AiHelperTempDir) 'ai-helper-status-hooks') (Get-AiHelperMqttCacheName $cfg)
+    $now = [long][math]::Floor(((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds)
+    $maxAge = @{ usage = 600; source = 600; status = 5 }
+    $last = @{}       # key -> @{ time = epoch seconds; line = text }
+    if (Test-Path -LiteralPath $cacheFile) {
+      foreach ($l in @(Get-Content -LiteralPath $cacheFile)) {
+        if ([string]$l -match '^(\d+)\|(.+)$') { $last[(Get-AiHelperMqttCacheKey $Matches[2])] = @{ time = [long]$Matches[1]; line = $Matches[2] } }
+      }
     }
     $messages = @()
     foreach ($l in $Lines) {
-      $k = ([string]$l).Split(' ')[0]
-      if (($k -eq 'usage' -or $k -eq 'source') -and $last[$k] -ceq $l) { continue }
+      $k = Get-AiHelperMqttCacheKey $l
+      $e = $last[$k]
+      if ($e -and $e.line -ceq $l -and ($now - $e.time) -lt $maxAge[$k]) { continue }
       $m = ConvertTo-AiHelperMqttMessage $l $cfg.base
       if ($m) { $messages += , @($l, $m) }
     }
@@ -456,9 +491,12 @@ function Send-AiHelperMqtt([string[]]$Lines, [int]$TimeoutMs = 4000) {
     }
     try { & $channel.write ([byte[]](0xE0, 0)) } catch {}
 
-    foreach ($pair in $messages) { $k = ([string]$pair[0]).Split(' ')[0]; if ($k -eq 'usage' -or $k -eq 'source') { $last[$k] = $pair[0] } }
+    foreach ($pair in $messages) { $last[(Get-AiHelperMqttCacheKey $pair[0])] = @{ time = $now; line = [string]$pair[0] } }
     New-Item -ItemType Directory -Path (Split-Path -Parent $cacheFile) -Force | Out-Null
-    Set-Content -Path $cacheFile -Value @($last.Values)
+    # a failed write only costs a repeated publish; entries that are too old to matter are dropped
+    try {
+      Set-Content -LiteralPath $cacheFile -Value @($last.Keys | Where-Object { ($now - $last[$_].time) -lt 600 } | ForEach-Object { '{0}|{1}' -f $last[$_].time, $last[$_].line })
+    } catch {}
     return @{ ok = $true; detail = 'mqtt' }
   } catch {
     $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }

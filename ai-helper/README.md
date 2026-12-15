@@ -289,6 +289,8 @@ wifi_ssid: "Your_SSID"
 wifi_password: "Your_WiFi_Password"
 ```
 
+The remote semaphore build (`semaphore-remote-device.yaml`) reads the MQTT broker settings and an `ota_password` instead: see [`secrets.example.yaml`](secrets.example.yaml); `flash-remote.bat` writes them.
+
 ---
 
 ## Crash diagnostics

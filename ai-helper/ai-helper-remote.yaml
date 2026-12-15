@@ -13,20 +13,40 @@
 #   <base>/device/status   online | offline    published by this device (birth / last will)
 # Retained, so the light shows the last state after a reboot or a WiFi drop. Every payload is validated like a line of
 # the USB protocol; anything else is logged and dropped, so the broker can never make the device do more than that.
+# A status chosen on the device itself (its web page, Home Assistant, the USB port) is published back to <base>/status,
+# so the retained value does not pull the light back to an older state the next time the board reconnects.
+#
+# The board subscribes to the three topics above and nothing else: topic_prefix is empty on purpose, because with a
+# prefix ESPHome subscribes to <prefix>/<entity>/command for every entity (restart button, switches, ...), which would
+# let anyone who can publish on the broker restart or reconfigure the board. Without a prefix those topics stay
+# internal; the birth/will messages are therefore spelled out below.
 #
 # Needs in secrets.yaml (see secrets.example.yaml): mqtt_broker, mqtt_username, mqtt_password, mqtt_base.
 # The broker certificate is verified against ESP-IDF's certificate bundle (no certificate to paste for EMQX Cloud,
 # a Let's Encrypt broker, your own Mosquitto, ...).
 mqtt:
+  id: mqtt_client
   broker: !secret mqtt_broker
   port: 8883
   username: !secret mqtt_username
   password: !secret mqtt_password
   verify_ssl: true
-  client_id: ${device_name}
   # The device is controlled from the hooks, not discovered by Home Assistant (the native API still works for HA).
   discovery: false
-  topic_prefix: ${mqtt_base}/device
+  # Send publishes from the ESP-IDF MQTT task instead of blocking the main loop while TLS is slow.
+  idf_send_async: true
+  # No prefix: no <prefix>/<entity>/command topics (see the header), so birth and last will are explicit.
+  topic_prefix:
+  birth_message:
+    topic: ${mqtt_base}/device/status
+    payload: online
+    qos: 1
+    retain: true
+  will_message:
+    topic: ${mqtt_base}/device/status
+    payload: offline
+    qos: 1
+    retain: true
   # Do not stream the device log into the broker (on by default): it would need publish rights and sends noise.
   log_topic:
   # Like the WiFi and API settings of this project: never reboot because the broker is unreachable for a while; the
@@ -43,6 +63,10 @@ mqtt:
               return;
             }
             ESP_LOGI("remote", "status %s", x.c_str());
+            // remember what the broker holds (as the lower-case word of the option), so applying it below is not
+            // published back by the select's on_value
+            id(remote_last_status) = option;
+            for (char &c : id(remote_last_status)) c = (c == ' ') ? '_' : (char) std::tolower((unsigned char) c);
             id(sem_ai_status_select).make_call().set_option(option).perform();
             id(usb_activity_blink).execute();
 
@@ -78,3 +102,25 @@ mqtt:
               id(sem_usage_source).make_call().set_value(x).perform();
             }
             id(usb_activity_blink).execute();
+
+globals:
+  # The status the broker holds (the word of the last applied or published status), see the select below.
+  - id: remote_last_status
+    type: std::string
+    initial_value: '""'
+
+select:
+  - id: !extend sem_ai_status_select
+    on_value:
+      # A change made on the device itself goes to the broker as the new retained status. Changes that came from the
+      # broker, and the value restored at boot (not connected yet), are not published.
+      - lambda: |-
+          std::string word(x);
+          for (char &c : word) c = (c == ' ') ? '_' : (char) std::tolower((unsigned char) c);
+          // only the statuses the hooks send; Custom1/Custom2 are device-local
+          if (word == "custom1" || word == "custom2" || ai_helper::usb_serial::status_option_for(word) == nullptr) return;
+          if (word == id(remote_last_status) || !id(mqtt_client)->is_connected()) return;
+          if (id(mqtt_client)->publish("${mqtt_base}/status", word, 1, true)) {
+            id(remote_last_status) = word;
+            ESP_LOGI("remote", "status %s published to the broker", word.c_str());
+          }

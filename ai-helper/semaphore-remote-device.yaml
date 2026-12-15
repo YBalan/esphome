@@ -15,3 +15,11 @@ substitutions:
 packages:
   usb_device: !include semaphore-usb-device.yaml
   remote: !include ai-helper-remote.yaml
+
+# Without a password anyone on the same WiFi can push firmware to an ESPHome device, and this build keeps the broker
+# password in flash. So updates over WiFi need ota_password (flash-remote.bat generates it into secrets.yaml); flashing
+# over USB never asks for it. The USB-only build (semaphore-usb-device.yaml) is unchanged. A board flashed before this
+# setting existed takes the password with its next USB flash.
+ota:
+  - id: !extend ota_esphome
+    password: !secret ota_password

@@ -138,7 +138,18 @@ function Test-PayloadFilter($payload, [string]$filter) {
       }
 
       $eventName = Get-PayloadValue -payload $payload -names @("hook_event_name", "hookEventName")
-      return $eventName -eq "PermissionRequest"
+      if ($eventName -ne "PermissionRequest") {
+        return $false
+      }
+
+      # A PermissionRequest for AskUserQuestion / ExitPlanMode is the question or plan dialog, which the
+      # InteractiveTool hook already reports; here it would only be a second, redundant red LED trigger.
+      $toolName = Get-PayloadValue -payload $payload -names @("tool_name", "toolName")
+      if (-not [string]::IsNullOrWhiteSpace($toolName) -and (Normalize-ToolName $toolName) -in @("ask_user", "exit_plan_mode")) {
+        return $false
+      }
+
+      return $true
     }
     "ElicitationDialog" {
       $notificationType = Get-PayloadValue -payload $payload -names @("notification_type", "notificationType")

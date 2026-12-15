@@ -95,12 +95,21 @@ if (Test-Path $helper) {
   } else { Bad 'the MQTT settings could not be read (on Windows the password is encrypted per user: install-remote must run as the same user)' }
 }
 
+# What the log said before the probes below add their own lines (part E shows only that: real runs by the agent).
+# The log is cut at 100 KB, so a line count is only a good guess; a shorter log than before counts as all new.
+$logBeforeProbes = @(if (Test-Path $logFile) { Get-Content $logFile })
+function Get-NewLogLines([int]$Before) {
+  $all = @(if (Test-Path $logFile) { Get-Content $logFile })
+  if ($all.Count -lt $Before) { return $all }
+  return @($all | Select-Object -Skip $Before)
+}
+
 Write-Host ''; Write-Host 'D. Run the hook the way Claude Code runs it (the light should show Reasoning for 3 s)'
 if (Test-Path $statusScript) {
   $before = @(if (Test-Path $logFile) { Get-Content $logFile }).Count
   $cmd = '$payload=[Console]::In.ReadToEnd(); & (Join-Path ' + $homeExpr + ' .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode reasoning -Force -PayloadJson $payload; exit 0'
   '{}' | & $psHost @psArgs $cmd
-  $new = @(if (Test-Path $logFile) { Get-Content $logFile | Select-Object -Skip $before })
+  $new = @(Get-NewLogLines $before)
   if ($new.Count -gt 0) {
     Write-Host ('  hook.log: ' + $new[-1])
     if ($new[-1] -match 'result=sent via=mqtt') { Ok 'the hook script published to the broker' } else { Bad 'the hook script did not publish (see the line above)' }
@@ -117,7 +126,11 @@ if ($onWindows) {
   }
 } elseif (Test-Path '/bin/sh') { $bash = '/bin/sh' }
 $realCmd = $null
-try { $realCmd = [string]$st.hooks.UserPromptSubmit[0].hooks[0].command } catch {}
+# the entry of this package (settings.json may hold other UserPromptSubmit hooks of the user, in any order)
+try {
+  $realCmd = @($st.hooks.UserPromptSubmit | ForEach-Object { $_.hooks } | ForEach-Object { [string]$_.command } |
+               Where-Object { $_ -like '*ai-helper-status-sync.ps1*' })[0]
+} catch {}
 if (-not $bash) { Warn 'no shell found (Windows: Git Bash); Claude Code then starts hook commands another way. Skipped.' }
 elseif (-not $realCmd) { Warn 'no UserPromptSubmit hook found in settings.json. Skipped.' }
 else {
@@ -125,7 +138,7 @@ else {
   $env:CLAUDECODE = '1'; $env:CLAUDE_PROJECT_DIR = (Get-Location).Path
   '{}' | & $bash -c $realCmd
   Remove-Item Env:CLAUDECODE, Env:CLAUDE_PROJECT_DIR -ErrorAction SilentlyContinue
-  $new2 = @(if (Test-Path $logFile) { Get-Content $logFile | Select-Object -Skip $before2 })
+  $new2 = @(Get-NewLogLines $before2)
   if ($new2.Count -gt 0) {
     Write-Host ('  hook.log: ' + $new2[-1])
     if ($new2[-1] -match 'result=(sent|unchanged)') { Ok 'the hook command works through the shell too' } else { Bad 'the hook command FAILED through the shell (see the line above): this is what Claude Code runs' }
@@ -135,7 +148,8 @@ else {
 
 Write-Host ''; Write-Host 'E. When did Claude Code last run the hooks for real?'
 if (Test-Path $logFile) {
-  Get-Content $logFile -Tail 6 | ForEach-Object { Write-Host "  $_" }
+  $real = @($logBeforeProbes | Select-Object -Last 6)
+  if ($real.Count -gt 0) { $real | ForEach-Object { Write-Host "  $_" } } else { Write-Host '  (nothing before this check ran: the agent has not run the hooks yet)' }
   Write-Host "  (now: $(Get-Date -Format s))"
 } else { Warn "no hook.log yet at $logFile" }
 

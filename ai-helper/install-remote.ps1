@@ -7,11 +7,12 @@ box): the hooks publish every status to an MQTT broker, and a semaphore flashed 
   macOS / Linux:  ./install-remote.sh (the same questions; needs PowerShell 7: macOS 'brew install powershell')
   or directly:    powershell -NoProfile -ExecutionPolicy Bypass -File install-remote.ps1 -Broker host -Username hooks -Base ai-helper/xyz   (Windows)
                   pwsh -NoProfile -File install-remote.ps1 -Broker host -Username hooks -Base ai-helper/xyz                          (macOS/Linux)
-        [-Agents claude,copilot,codex] [-Port 8883] [-Transport tls|wss] [-NoTest]
+        [-Agents claude,copilot] [-Port 8883] [-Transport tls|wss] [-NoTest]
   -NoHooks / -NoTransportEnv: write only the MQTT settings / do not touch AI_HELPER_TRANSPORT (for scripted setups)
   ... -File install-remote.ps1 -Uninstall              back to the default transport (the hook scripts stay installed)
 
-What it does:
+What it does (it logs in to the broker first: a wrong address, user name or password stops it before anything is
+changed; -NoTest skips that check):
   1. installs the hooks of the chosen agents (the same installers install-usb-only.bat runs; default: claude, copilot)
   2. writes ~/.ai-helper/mqtt.json; on Windows the password is encrypted with DPAPI for this user (it cannot be read on
      another PC or by another user), on macOS/Linux the file is mode 600 (only you can read it)
@@ -56,7 +57,7 @@ if ($Uninstall) {
 }
 
 $Agents = @($Agents | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($a in $Agents) { if ($a -notin @('claude', 'copilot', 'codex')) { throw "Unknown agent '$a' (claude, copilot, codex)" } }
+foreach ($a in $Agents) { if ($a -notin @('claude', 'copilot')) { throw "Unknown agent '$a' (claude, copilot)" } }
 
 if (-not $Broker)   { $Broker = Read-Host 'MQTT broker address (copy it exactly from the EMQX page, <id>.<region>.emqxsl.com)' }
 if (-not $Username) { $Username = Read-Host 'MQTT user name (the publish-only one)' }
@@ -87,6 +88,23 @@ if (-not $Transport) {
 }
 if ($Port -eq 0) { $Port = if ($Transport -eq 'wss') { 8884 } else { 8883 } }
 
+. $helper
+
+# 0. log in with these details BEFORE anything is installed or written: a typo must not leave a half-configured machine
+$plainPassword = (New-Object System.Net.NetworkCredential('', $secure)).Password
+if (-not $NoTest) {
+  $candidate = @{ host = $Broker; wss = ($Transport -eq 'wss'); port = $Port; path = '/mqtt'; username = $Username; password = $plainPassword; base = $Base }
+  $login = Connect-AiHelperMqtt $candidate 8000
+  if (-not $login.ok) {
+    Write-Host ''
+    Write-Host ("STOP: cannot log in to the broker: " + $login.detail) -ForegroundColor Red
+    Write-Host 'Check the address (copy it exactly from the EMQX page), the user name and the password, then run this again. Nothing was installed or changed.'
+    exit 1
+  }
+  try { & $login.channel.close } catch {}
+  Write-Host 'Broker login works.'
+}
+
 # 1. hooks
 foreach ($a in $(if ($NoHooks) { @() } else { $Agents })) {
   Write-Host ""
@@ -96,10 +114,8 @@ foreach ($a in $(if ($NoHooks) { @() } else { $Agents })) {
 }
 
 # 2. settings (password encrypted for this user with DPAPI, via .NET: see ConvertTo-AiHelperProtectedText)
-. $helper
 New-Item -ItemType Directory -Force -Path $configDir | Out-Null
 Set-AiHelperPrivateFile $configDir $true
-$plainPassword = (New-Object System.Net.NetworkCredential('', $secure)).Password
 $settings = [ordered]@{ host = $Broker; port = $Port; username = $Username; password = (ConvertTo-AiHelperProtectedText $plainPassword); base = $Base }
 if ($Transport -eq 'wss') { $settings.transport = 'wss' }
 [IO.File]::WriteAllText($configFile, ($settings | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
@@ -108,12 +124,9 @@ Write-Host ""
 if ($onWindows) { Write-Host "MQTT settings written to $configFile (password encrypted for $env:USERNAME)." }
 else { Write-Host "MQTT settings written to $configFile (readable only by you: mode 600)." }
 
-# 2b. check the login now, with a clear message instead of a silent failure later
+# 2b. is the semaphore itself on the broker under this topic base?
 $cfgCheck = Get-AiHelperMqttConfig
 if (-not $NoTest -and $cfgCheck) {
-  $login = Connect-AiHelperMqtt $cfgCheck 8000
-  if ($login.ok) { try { & $login.channel.close } catch {}; Write-Host 'Broker login works.' }
-  else { Write-Host ("WARNING: cannot log in to the broker: " + $login.detail + ". Re-run install-remote.bat with the right address / user / password.") -ForegroundColor Yellow }
   $dev = Get-AiHelperMqttDeviceState $cfgCheck 8000
   if ($dev.state -eq 'online') { Write-Host 'The semaphore is ONLINE on this topic base.' -ForegroundColor Green }
   elseif ($dev.state -eq 'offline') { Write-Host 'WARNING: the semaphore is registered but OFFLINE (no power, or no WiFi). Power it and connect it to WiFi (guide, step 3).' -ForegroundColor Yellow }
@@ -146,5 +159,4 @@ if (-not $NoTest) {
 
 Write-Host ""
 Write-Host 'Restart Claude Code / Copilot sessions on this machine: hooks and the transport setting are read when a session starts.'
-if ($Agents -contains 'codex') { Write-Host 'For Codex also run /hooks in Codex and trust the AI Helper hooks.' }
 exit 0

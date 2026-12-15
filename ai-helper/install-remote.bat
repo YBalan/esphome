@@ -5,7 +5,7 @@ rem semaphore-remote-device.yaml listens to the same broker and shows the status
 rem no admin rights are needed. For a PC with the semaphore on a USB cable use install-usb-only.bat instead.
 rem
 rem   install-remote.bat                  Claude Code and Copilot hooks (asks for the broker settings)
-rem   install-remote.bat claude           only Claude Code   (also: copilot, codex, or a list: claude,copilot)
+rem   install-remote.bat claude           only Claude Code   (also: copilot, or a list: claude,copilot)
 rem   install-remote.bat uninstall        back to the default transport
 rem
 rem Needs Windows PowerShell 5.1 (every Windows 10/11 / WorkSpace). Guide: remote\README.md

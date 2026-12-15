@@ -72,7 +72,7 @@ broker; the hooks on this machine publish to the same broker. Full guide: remote
 2. Double-click install-remote.bat. It asks for the broker host, the PUBLISH-ONLY user name and password and the
    topic base, installs the Claude Code and GitHub Copilot hooks, switches them to the mqtt transport and makes a
    test (the light shows Reasoning for 3 seconds, then Idle).
-     install-remote.bat claude       only the Claude Code hooks   (also: copilot, codex)
+     install-remote.bat claude       only the Claude Code hooks   (also: copilot)
      install-remote.bat uninstall    back to the default transport
    If the light does not react: double-click diagnose-remote.bat; it finds where the chain breaks.
 3. Restart Claude Code and Copilot sessions: hooks are read when a session starts.
