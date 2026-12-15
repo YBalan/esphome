@@ -138,6 +138,9 @@ The device accepts only the fixed command set of the USB protocol. Step by step 
 install, troubleshooting): **[`remote/README.md`](remote/README.md)**. The package for the agent machine:
 `powershell -File tools\make-usb-installer-zip.ps1 -Remote` writes `dist/ai-helper-remote.zip`.
 
+**macOS / Linux.** The hooks run on macOS and Linux too (PowerShell 7: macOS `brew install powershell`): `./install-usb-only.sh` (board on that computer) or
+`./install-remote.sh` (board elsewhere), `./diagnose-remote.sh`, `./set-idle.sh`. Details and limits: [claude-hooks/README.md](claude-hooks/README.md#ai-helper-hooks) (Platforms).
+
 ## Mouse mover module
 
 Sweeps a servo horn back and forth on a timer to simulate mouse activity, with an LCD showing live state and physical buttons for setup.

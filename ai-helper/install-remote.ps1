@@ -3,20 +3,23 @@ Sets up the AI Helper hooks on a machine that has NO semaphore but runs coding a
 box): the hooks publish every status to an MQTT broker, and a semaphore flashed with semaphore-remote-device.yaml
 (subscribed to the same topic base) shows it. Per user, no admin rights, nothing runs in the background.
 
-  install-remote.bat                                   asks for the broker, user name, password and topic base
-  powershell -NoProfile -ExecutionPolicy Bypass -File install-remote.ps1 -Broker host -Username hooks -Base ai-helper/xyz
+  Windows:        install-remote.bat   (asks for the broker, user name, password and topic base)
+  macOS / Linux:  ./install-remote.sh (the same questions; needs PowerShell 7: macOS 'brew install powershell')
+  or directly:    powershell -NoProfile -ExecutionPolicy Bypass -File install-remote.ps1 -Broker host -Username hooks -Base ai-helper/xyz   (Windows)
+                  pwsh -NoProfile -File install-remote.ps1 -Broker host -Username hooks -Base ai-helper/xyz                          (macOS/Linux)
         [-Agents claude,copilot,codex] [-Port 8883] [-Transport tls|wss] [-NoTest]
   -NoHooks / -NoTransportEnv: write only the MQTT settings / do not touch AI_HELPER_TRANSPORT (for scripted setups)
   ... -File install-remote.ps1 -Uninstall              back to the default transport (the hook scripts stay installed)
 
 What it does:
   1. installs the hooks of the chosen agents (the same installers install-usb-only.bat runs; default: claude, copilot)
-  2. writes ~/.ai-helper/mqtt.json; the password is encrypted with Windows DPAPI for this user (it cannot be read on
-     another PC or by another user)
-  3. sets AI_HELPER_TRANSPORT=mqtt for your user
+  2. writes ~/.ai-helper/mqtt.json; on Windows the password is encrypted with DPAPI for this user (it cannot be read on
+     another PC or by another user), on macOS/Linux the file is mode 600 (only you can read it)
+  3. selects the mqtt transport: AI_HELPER_TRANSPORT=mqtt for your user (Windows) or ~/.ai-helper/transport (macOS/Linux)
   4. checks the broker port (8883 TLS; if that is blocked it tries MQTT over WebSocket on 8884), then publishes
      Reasoning for 3 seconds and Idle, so you can watch the light
-Use the PUBLISH-ONLY credential of the broker here, not the device's. Keep this file ASCII (Windows PowerShell 5.1).
+Use the PUBLISH-ONLY credential of the broker here, not the device's.
+Runs on Windows PowerShell 5.1 and PowerShell 7 (Windows, macOS, Linux). Keep this file ASCII.
 #>
 param(
   [string]$Broker,
@@ -34,12 +37,19 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
-$configDir = Join-Path $env:USERPROFILE '.ai-helper'
+$onWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or [bool]$IsWindows
+$homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+$configDir = Join-Path $homeDir '.ai-helper'
 $configFile = Join-Path $configDir 'mqtt.json'
-$helper = Join-Path $here 'claude-hooks\ai-helper-usb.ps1'
+$transportFile = Join-Path $configDir 'transport'
+$helper = Join-Path (Join-Path $here 'claude-hooks') 'ai-helper-usb.ps1'
+# the PowerShell that runs the hook installers: Windows PowerShell 5.1 on Windows (as the hooks do), else this pwsh
+$psHost = if ($onWindows) { 'powershell.exe' } else { (Get-Process -Id $PID).Path }
+$psArgs = if ($onWindows) { @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File') } else { @('-NoProfile', '-File') }
 
 if ($Uninstall) {
-  [Environment]::SetEnvironmentVariable('AI_HELPER_TRANSPORT', $null, 'User')
+  if ($onWindows) { [Environment]::SetEnvironmentVariable('AI_HELPER_TRANSPORT', $null, 'User') }
+  Remove-Item $transportFile -Force -ErrorAction SilentlyContinue
   Remove-Item $configFile -Force -ErrorAction SilentlyContinue
   Write-Host 'Transport setting and MQTT settings removed. The hooks stay installed and fall back to the default (usb, then the WiFi webhook).'
   exit 0
@@ -57,7 +67,7 @@ $Broker = $Broker.Trim() -replace '^(mqtts?|ssl|tls|https?)://', '' -replace '[:
 $Base = $Base.Trim().Trim('/')
 if ($Broker -notmatch '^[A-Za-z0-9.-]+$') { throw "Not a host name: $Broker" }
 if ($Base -notmatch '^[A-Za-z0-9/_-]{8,80}$') { throw 'The topic base must be 8-80 characters: letters, digits, / _ -' }
-if (-not (Test-Path $helper)) { throw 'claude-hooks\ai-helper-usb.ps1 is not next to this script. Keep the whole folder together.' }
+if (-not (Test-Path $helper)) { throw 'claude-hooks/ai-helper-usb.ps1 is not next to this script. Keep the whole folder together.' }
 
 function Test-Port([string]$hostName, [int]$port) {
   $tcp = New-Object System.Net.Sockets.TcpClient
@@ -81,19 +91,22 @@ if ($Port -eq 0) { $Port = if ($Transport -eq 'wss') { 8884 } else { 8883 } }
 foreach ($a in $(if ($NoHooks) { @() } else { $Agents })) {
   Write-Host ""
   Write-Host "=== $a hooks"
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here "$a-hooks\install.ps1")
+  & $psHost @psArgs (Join-Path (Join-Path $here "$a-hooks") 'install.ps1')
   if ($LASTEXITCODE -ne 0) { throw "$a hook installer failed" }
 }
 
 # 2. settings (password encrypted for this user with DPAPI, via .NET: see ConvertTo-AiHelperProtectedText)
 . $helper
 New-Item -ItemType Directory -Force -Path $configDir | Out-Null
+Set-AiHelperPrivateFile $configDir $true
 $plainPassword = (New-Object System.Net.NetworkCredential('', $secure)).Password
 $settings = [ordered]@{ host = $Broker; port = $Port; username = $Username; password = (ConvertTo-AiHelperProtectedText $plainPassword); base = $Base }
 if ($Transport -eq 'wss') { $settings.transport = 'wss' }
 [IO.File]::WriteAllText($configFile, ($settings | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+Set-AiHelperPrivateFile $configFile
 Write-Host ""
-Write-Host "MQTT settings written to $configFile (password encrypted for $env:USERNAME)."
+if ($onWindows) { Write-Host "MQTT settings written to $configFile (password encrypted for $env:USERNAME)." }
+else { Write-Host "MQTT settings written to $configFile (readable only by you: mode 600)." }
 
 # 2b. check the login now, with a clear message instead of a silent failure later
 $cfgCheck = Get-AiHelperMqttConfig
@@ -109,8 +122,13 @@ if (-not $NoTest -and $cfgCheck) {
 
 # 3. transport
 if (-not $NoTransportEnv) {
-  [Environment]::SetEnvironmentVariable('AI_HELPER_TRANSPORT', 'mqtt', 'User')
-  Write-Host 'AI_HELPER_TRANSPORT=mqtt is set for your user.'
+  if ($onWindows) {
+    [Environment]::SetEnvironmentVariable('AI_HELPER_TRANSPORT', 'mqtt', 'User')
+    Write-Host 'AI_HELPER_TRANSPORT=mqtt is set for your user.'
+  } else {
+    [IO.File]::WriteAllText($transportFile, "mqtt`n", (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "The mqtt transport is selected ($transportFile)."
+  }
 }
 
 # 4. test

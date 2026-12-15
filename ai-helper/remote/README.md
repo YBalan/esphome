@@ -16,6 +16,8 @@ with **Python** for the one-time flashing (check: open PowerShell and run `pytho
 `winget install Python.Python.3.13`, then open a new PowerShell window), and the `ai-helper` folder of this repository
 (on GitHub: *Code > Download ZIP*, then extract it).
 
+The agent machine (step 4) can also be a Mac or Linux box: use `./install-remote.sh` there instead of `install-remote.bat` (PowerShell 7 needed once: macOS `brew install powershell`).
+
 Five steps, about 30 minutes the first time (most of it is the first firmware build).
 
 ---

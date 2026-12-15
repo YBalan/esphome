@@ -32,11 +32,15 @@ if ($Remote) {
   $items.Add(@{ from = (Join-Path $root 'install-remote.ps1'); name = 'install-remote.ps1' })
   $items.Add(@{ from = (Join-Path $root 'diagnose-remote.bat'); name = 'diagnose-remote.bat' })
   $items.Add(@{ from = (Join-Path $root 'diagnose-remote.ps1'); name = 'diagnose-remote.ps1' })
+  $items.Add(@{ from = (Join-Path $root 'install-remote.sh'); name = 'install-remote.sh' })
+  $items.Add(@{ from = (Join-Path $root 'diagnose-remote.sh'); name = 'diagnose-remote.sh' })
   $items.Add(@{ from = (Join-Path $root 'remote\README.md'); name = 'remote/README.md' })
 } else {
   $items.Add(@{ from = (Join-Path $root 'install-usb-only.bat'); name = 'install-usb-only.bat' })
+  $items.Add(@{ from = (Join-Path $root 'install-usb-only.sh'); name = 'install-usb-only.sh' })
 }
 $items.Add(@{ from = (Join-Path $root 'set-idle.bat'); name = 'set-idle.bat' })
+$items.Add(@{ from = (Join-Path $root 'set-idle.sh'); name = 'set-idle.sh' })
 foreach ($dir in 'claude-hooks', 'copilot-hooks') {
   $base = Join-Path $root $dir
   if (-not (Test-Path $base)) { throw "Missing folder: $base" }
@@ -72,6 +76,9 @@ broker; the hooks on this machine publish to the same broker. Full guide: remote
      install-remote.bat uninstall    back to the default transport
    If the light does not react: double-click diagnose-remote.bat; it finds where the chain breaks.
 3. Restart Claude Code and Copilot sessions: hooks are read when a session starts.
+
+macOS / Linux: install PowerShell 7 once (macOS: brew install powershell), then in a terminal in this folder run
+  ./install-remote.sh      (if it is not executable: sh install-remote.sh)    diagnose: ./diagnose-remote.sh
 "@ } else { @"
 AI Helper - install for the USB semaphore only (ESP32-C3 on a COM port)
 Built $(Get-Date -Format 'yyyy-MM-dd HH:mm') on $env:COMPUTERNAME
@@ -94,6 +101,10 @@ Turning the light off without Home Assistant or the web page:
 Needs Windows PowerShell 5.1 (part of Windows 10/11). It is safe to run the installer again; the hooks and
 settings it replaces are first copied to %USERPROFILE%\.claude\backups and %USERPROFILE%\.copilot\backups.
 To go back to the WiFi webhook: reg delete HKCU\Environment /v AI_HELPER_TRANSPORT /f
+
+macOS / Linux (the semaphore plugged into that computer): install PowerShell 7 once (macOS: brew install powershell),
+then in a terminal in this folder run  ./install-usb-only.sh  (not executable? sh install-usb-only.sh). set-idle.sh = set-idle.bat.
+To go back to the WiFi webhook: delete ~/.ai-helper/transport
 "@ }
 $readme = $readme -replace "`r?`n", "`r`n"
 
@@ -102,8 +113,9 @@ $outDir = Split-Path -Parent $OutFile
 if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
 if (Test-Path $OutFile) { [IO.File]::Delete($OutFile) }
 
-function Add-Text($zip, [string]$name, [string]$text) {
+function Add-Text($zip, [string]$name, [string]$text, [int]$UnixMode = 0) {
   $entry  = $zip.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
+  if ($UnixMode) { $entry.ExternalAttributes = ($UnixMode -shl 16) }   # e.g. 0x81ED = -rwxr-xr-x for unzip on macOS/Linux
   $writer = New-Object IO.StreamWriter($entry.Open(), (New-Object System.Text.UTF8Encoding($false)))
   try { $writer.Write($text) } finally { $writer.Dispose() }
 }
@@ -114,6 +126,8 @@ try {
     $entryName = "$top/$($i.name)"
     if ($i.name -like '*.bat') {                         # cmd needs CRLF, whatever git checked out
       Add-Text $zip $entryName (([IO.File]::ReadAllText($i.from)) -replace "`r?`n", "`r`n")
+    } elseif ($i.name -like '*.sh') {                    # sh needs LF and the executable bit (0755), whatever git checked out
+      Add-Text $zip $entryName (([IO.File]::ReadAllText($i.from)) -replace "`r?`n", "`n") 0x81ED
     } else {
       [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $i.from, $entryName, [IO.Compression.CompressionLevel]::Optimal)
     }

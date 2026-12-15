@@ -36,9 +36,15 @@ function Read-HookPayload([string]$raw) {
   }
 }
 
+# %TEMP% on Windows, $TMPDIR / /tmp on macOS and Linux (this script runs on Windows PowerShell 5.1 and PowerShell 7).
+function Get-HookTempDir {
+  if ($env:TEMP) { return $env:TEMP }
+  return [IO.Path]::GetTempPath()
+}
+
 function Get-StateFile {
   # One file for every workspace: there is one device, so its last status is one fact.
-  $stateDir = Join-Path $env:TEMP "ai-helper-status-hooks"
+  $stateDir = Join-Path (Get-HookTempDir) "ai-helper-status-hooks"
   New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
   return Join-Path $stateDir "ai-helper-status.txt"
 }
@@ -47,7 +53,7 @@ function Write-HookLog($message) {
   # Small log so a misbehaving hook can be diagnosed from either agent (Claude Code or Copilot).
   # The hooks are user-level and run for every workspace, so each line says which one (cwd from the payload).
   try {
-    $log = Join-Path $env:TEMP "ai-helper-status-hooks\hook.log"
+    $log = Join-Path (Join-Path (Get-HookTempDir) "ai-helper-status-hooks") "hook.log"
     New-Item -ItemType Directory -Path (Split-Path -Parent $log) -Force | Out-Null
     if ((Test-Path $log) -and (Get-Item $log).Length -gt 100KB) { Set-Content -Path $log -Value "" }
     # Only a guess: Devin and the VS Code runner can also set Claude-style variables, so Devin is checked first.

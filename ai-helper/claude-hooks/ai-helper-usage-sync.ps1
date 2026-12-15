@@ -31,7 +31,8 @@ param(
   [string]$Source = "Claude Code",
   [ValidateSet("5h", "7d")]
   [string]$Window = "5h",
-  [string]$CredentialsPath = "$env:USERPROFILE\.claude\.credentials.json",
+  # macOS keeps the Claude Code login in the Keychain, not in this file: there the gauge is left as it is.
+  [string]$CredentialsPath = (Join-Path (Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) '.claude') '.credentials.json'),
   [string]$Model = "claude-haiku-4-5-20251001",
   [double]$Override = -1,
   # "full"   -> query the rate-limit headers, post the percentage AND the source.

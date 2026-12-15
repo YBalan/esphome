@@ -18,6 +18,22 @@ kept, and whatever it changes is first copied to `~/.claude/backups/ai-helper-in
 `install.ps1 -Check` lists differences without changing anything (exit code 1 = not in sync). Claude sessions
 read hooks at start, so restart them afterwards.
 
+**Platforms.** Windows (PowerShell 5.1 or 7), macOS and Linux (PowerShell 7, `pwsh`). The scripts are the same everywhere; only the
+hook command and a few OS details differ, and the installer picks them:
+
+| | Windows | macOS / Linux |
+|---|---|---|
+| install | `install-usb-only.bat` / `install-remote.bat` or `install.ps1` | `./install-usb-only.sh` / `./install-remote.sh` or `pwsh -File install.ps1` (macOS: `brew install powershell` once) |
+| hook command (generated from the `{{POWERSHELL}}` / `{{HOME}}` template in `settings-hooks.json`) | `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '... $env:USERPROFILE ...'` | `pwsh -NoProfile -Command '... $HOME ...'` |
+| the board's port | found through the registry (`COMn`) | macOS `/dev/cu.usbmodem*` (found with `ioreg`), Linux `/dev/ttyACM*` (found in `/sys`); VID 303A, PID 1001 |
+| stored transport setting | `setx AI_HELPER_TRANSPORT` (user variable) | `~/.ai-helper/transport` (first line; also read on Windows) |
+| MQTT password in `~/.ai-helper/mqtt.json` | DPAPI (this user, this PC) | `plain:` text in a file with mode 600 |
+| log / state | `%TEMP%\ai-helper-status-hooks\` | `$TMPDIR/ai-helper-status-hooks/` (or `/tmp`) |
+
+Unix limits: the Claude usage gauge (`ai-helper-usage-sync.ps1`) reads `~/.claude/.credentials.json`, but macOS keeps the Claude Code login in the
+Keychain, so there the gauge stays untouched. The macOS and Linux port discovery was tested on Linux only with a pseudo-terminal pair
+and on macOS only against a sample `ioreg` tree: check it with a real board (`./install-usb-only.sh` prints the port, or its error).
+
 GitHub Copilot (CLI and the desktop app) has its **own user-level hooks** in `~/.copilot/hooks/`, installed
 from the esphome repo's `ai-helper/copilot-hooks/` — see its README for the mapping and installer. They reuse
 `ai-helper-status-sync.ps1` from this folder (the Copilot installer copies it; there is no second
@@ -98,8 +114,9 @@ Rules for editing the hook commands in `~/.claude/settings.json`:
 - **The wrapper reads stdin and passes it as `-PayloadJson`.** Filters and stop classification depend on the
   payload. This is belt and braces: the script falls back to reading stdin itself when `-PayloadJson` is
   empty.
-- **Keep the scripts compatible with Windows PowerShell 5.1.** The hook commands call
-  `powershell.exe`; do not use PowerShell 7-only parameters such as `ConvertFrom-Json -Depth`. On 5.1 that
+- **Keep the scripts compatible with Windows PowerShell 5.1 AND PowerShell 7.** The Windows hook commands call
+  `powershell.exe`; do not use PowerShell 7-only parameters such as `ConvertFrom-Json -Depth` or `?:`/`??`. Do not use
+  `%TEMP%`/`USERPROFILE` or `\` in paths unguarded: use the helpers (`Get-AiHelperTempDir`, `Get-AiHelperHome`) and nested `Join-Path`. On 5.1 that
   throws, the script's `catch` turns it into a null payload, and every payload-based decision silently
   breaks (every filter fails closed and `classify-stop` always says `done`). This script did exactly that
   until the `-Depth` was removed.

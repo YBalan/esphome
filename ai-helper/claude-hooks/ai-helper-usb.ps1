@@ -9,20 +9,41 @@
 #   usb              USB only
 #   http             HTTP webhook only (the behaviour before the USB device existed)
 #   both             USB and HTTP, e.g. the USB semaphore and the WiFi device both on the desk
-#   mqtt             MQTT only: every command is published to an MQTT broker (config: ~\.ai-helper\mqtt.json, written by
-#                    install-workspace.bat) and a semaphore that is subscribed to it (semaphore-remote-device.yaml)
-#                    shows it. For a machine without the device, e.g. an AWS WorkSpace. Neither USB nor HTTP is tried.
-# The process environment wins; when it has no value the stored user value is used, so a setx takes effect in
-# sessions that are already running.
-# AI_HELPER_MQTT_CONFIG (environment, optional): path of the MQTT settings file, default ~\.ai-helper\mqtt.json
-#   {"host":"...","port":8883,"username":"...","password":"<ConvertFrom-SecureString text>","base":"ai-helper/<id>"}
-#   The password is DPAPI-encrypted for this Windows user (see ConvertTo-AiHelperProtectedText), so the file is useless elsewhere.
+#   mqtt             MQTT only: every command is published to an MQTT broker (config: ~/.ai-helper/mqtt.json, written by
+#                    install-remote.bat / install-remote.sh) and a semaphore that is subscribed to it
+#                    (semaphore-remote-device.yaml) shows it. For a machine without the device, e.g. an AWS WorkSpace.
+#                    Neither USB nor HTTP is tried.
+# The process environment wins; when it has no value the stored value is used, so a change takes effect in sessions that
+# are already running: on Windows the stored user variable (setx), on every OS the first line of ~/.ai-helper/transport.
+# AI_HELPER_MQTT_CONFIG (environment, optional): path of the MQTT settings file, default ~/.ai-helper/mqtt.json
+#   {"host":"...","port":8883,"username":"...","password":"<see below>","base":"ai-helper/<id>"}
+#   password: on Windows the hex of a DPAPI blob for this user (ConvertTo-AiHelperProtectedText), useless on another PC or
+#   user; on macOS/Linux "plain:<text>" in a file only its owner can read (mode 600), written by install-remote.
 #   Optional: "transport":"wss" (MQTT over WebSocket, default port 8884, "wsPath":"/mqtt") for networks that block 8883.
 # AI_HELPER_USB_SERIAL (environment, optional): the board's USB serial number (its MAC, any separators, e.g.
 #   34:CD:B0:D1:2E:5C) to use one specific board when several ESP32 boards with native USB are plugged in.
 #
 # Never writes to stdout (UserPromptSubmit stdout is injected into Claude's context) and never throws.
-# Windows PowerShell 5.1 (what the hook commands run); keep this file ASCII.
+# Runs on Windows PowerShell 5.1 (what the Windows hook commands run) and on PowerShell 7 (pwsh) on Windows, macOS and
+# Linux. Keep this file ASCII and use no PowerShell 7-only syntax.
+
+# Platform helpers. $IsWindows exists only in PowerShell 6+; Windows PowerShell 5.1 is always Windows.
+$script:AiHelperWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or [bool]$IsWindows
+$script:AiHelperMac = (-not $script:AiHelperWindows) -and [bool]$IsMacOS
+
+function Get-AiHelperHome {
+  if ($env:USERPROFILE) { return $env:USERPROFILE }
+  if ($env:HOME) { return $env:HOME }
+  return [Environment]::GetFolderPath('UserProfile')
+}
+
+# %TEMP% on Windows, $TMPDIR (macOS) or /tmp (Linux). Same directory the hook scripts always used on Windows.
+function Get-AiHelperTempDir {
+  if ($env:TEMP) { return $env:TEMP }
+  return [IO.Path]::GetTempPath()
+}
+
+function Get-AiHelperDataDir { Join-Path (Get-AiHelperHome) '.ai-helper' }
 
 # VID_303A&PID_1001 is the USB Serial/JTAG block that every ESP32-C3/C6/H2/S3 has; the board shows up as a COM port
 # without any driver. Windows lists the CDC part as the "MI_00" child of the composite device; its parent key is named
@@ -31,10 +52,17 @@ $script:AiHelperUsbKey = 'VID_303A&PID_1001'
 
 function Get-AiHelperTransport {
   $t = ([string]$env:AI_HELPER_TRANSPORT).Trim().ToLowerInvariant()
-  if (-not $t) {
+  if (-not $t -and $script:AiHelperWindows) {
     # A program only sees a variable that was set (setx, install-usb-only.bat) before it started. Hooks are read and run
     # by agent sessions that are already open, so fall back to the stored user value: the setting applies at once.
     try { $t = ([string][Environment]::GetEnvironmentVariable('AI_HELPER_TRANSPORT', 'User')).Trim().ToLowerInvariant() } catch {}
+  }
+  if (-not $t) {
+    # Every OS (the only stored setting on macOS/Linux): the first line of ~/.ai-helper/transport.
+    try {
+      $file = Join-Path (Get-AiHelperDataDir) 'transport'
+      if (Test-Path -LiteralPath $file) { $t = ([string](Get-Content -LiteralPath $file -TotalCount 1)).Trim().ToLowerInvariant() }
+    } catch {}
   }
   if ($t -in @('usb', 'http', 'both', 'mqtt')) { return $t }
   return 'auto'
@@ -61,6 +89,7 @@ function Test-AiHelperDelivered([string]$Via) {
 # provider costs about half a second to load, and this runs on every hook.
 # The registry keeps the entries of boards that are unplugged, so a port counts only when it exists right now.
 function Find-AiHelperUsbPort {
+  if (-not $script:AiHelperWindows) { return Find-AiHelperUsbPortUnix }
   try {
     $present = [System.IO.Ports.SerialPort]::GetPortNames()
     if (@($present).Count -eq 0) { return $null }
@@ -93,6 +122,61 @@ function Find-AiHelperUsbPort {
   } catch {
     # Discovery is best effort: no port means HTTP.
   }
+  return $null
+}
+
+# macOS: the board is /dev/cu.usbmodem*. Walks the text of `ioreg -p IOUSB -l -w0` (a tree: each node prints its properties,
+# then its children, and `+-o` marks a node) and returns the IOCalloutDevice below the USB device with VID 0x303A / PID
+# 0x1001 (decimal 12346 / 4097), or $null. With $Wanted (hex digits of the USB serial number) only that board counts.
+function ConvertFrom-AiHelperIoreg([string[]]$Lines, [string]$Wanted) {
+  $matchDepth = -1; $vid = $false; $prod = $false; $serialOk = $true; $found = $null; $nodeDepth = -1
+  foreach ($line in $Lines) {
+    $m = [regex]::Match($line, '\+-o ')
+    if ($m.Success) {
+      $nodeDepth = $m.Index
+      if ($matchDepth -ge 0 -and $nodeDepth -le $matchDepth) { $matchDepth = -1 }   # left the matched device's subtree
+      if ($matchDepth -lt 0) { $vid = $false; $prod = $false; $serialOk = (-not $Wanted) }
+      continue
+    }
+    if ($line -match '"USB Serial Number"\s*=\s*"([^"]*)"') {
+      if ($Wanted) { $serialOk = ((($Matches[1]) -replace '[^0-9A-Fa-f]', '') -ieq $Wanted) }
+    }
+    if ($matchDepth -lt 0) {
+      if ($line -match '"idVendor"\s*=\s*12346\b') { $vid = $true }
+      if ($line -match '"idProduct"\s*=\s*4097\b') { $prod = $true }
+      if ($vid -and $prod) { $matchDepth = $nodeDepth }
+    } elseif ($serialOk -and $line -match '"IOCalloutDevice"\s*=\s*"(/dev/cu\.[^"]+)"') {
+      if (-not $found) { $found = $Matches[1] }
+    }
+  }
+  return $found
+}
+# macOS and Linux: the port of the plugged-in board, or $null (discovery is best effort, no port means HTTP).
+function Find-AiHelperUsbPortUnix {
+  try {
+    $wanted = ([string]$env:AI_HELPER_USB_SERIAL) -replace '[^0-9A-Fa-f]', ''
+    if ($script:AiHelperMac) {
+      if (-not (Test-Path -LiteralPath '/usr/sbin/ioreg')) { return $null }
+      $lines = @(& /usr/sbin/ioreg -p IOUSB -l -w0 2>$null)
+      $port = ConvertFrom-AiHelperIoreg $lines $wanted
+      if ($port -and (Test-Path -LiteralPath $port)) { return $port }
+      return $null
+    }
+    # Linux: /dev/ttyACMn -> /sys/class/tty/ttyACMn/device (the USB interface); its parent is the USB device.
+    foreach ($dev in @(Get-ChildItem -Path '/dev' -Filter 'ttyACM*' -ErrorAction SilentlyContinue | Sort-Object Name)) {
+      $iface = [string](& readlink -f "/sys/class/tty/$($dev.Name)/device" 2>$null)
+      if (-not $iface) { continue }
+      $usbDir = Split-Path -Parent $iface
+      $vendor = (Get-Content -LiteralPath (Join-Path $usbDir 'idVendor') -ErrorAction SilentlyContinue | Select-Object -First 1)
+      $product = (Get-Content -LiteralPath (Join-Path $usbDir 'idProduct') -ErrorAction SilentlyContinue | Select-Object -First 1)
+      if (([string]$vendor).Trim() -ine '303a' -or ([string]$product).Trim() -ine '1001') { continue }
+      if ($wanted) {
+        $serial = [string](Get-Content -LiteralPath (Join-Path $usbDir 'serial') -ErrorAction SilentlyContinue | Select-Object -First 1)
+        if (($serial -replace '[^0-9A-Fa-f]', '') -ine $wanted) { continue }
+      }
+      return $dev.FullName
+    }
+  } catch {}
   return $null
 }
 
@@ -156,6 +240,8 @@ function Send-AiHelperUsb([string[]]$Lines, [int]$TimeoutMs = 1000) {
 # PowerShell 7's PSModulePath, loads the wrong Microsoft.PowerShell.Security module and those cmdlets fail. The text format
 # (hex of the DPAPI blob of the UTF-16 password) is the one ConvertFrom-SecureString writes, so older files still work.
 function ConvertTo-AiHelperProtectedText([string]$Plain) {
+  # No DPAPI outside Windows: the settings file is then protected by its permissions (mode 600, see Set-AiHelperPrivateFile).
+  if (-not $script:AiHelperWindows) { return 'plain:' + $Plain }
   Add-Type -AssemblyName System.Security
   $bytes = [Text.Encoding]::Unicode.GetBytes($Plain)
   $blob = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
@@ -163,6 +249,8 @@ function ConvertTo-AiHelperProtectedText([string]$Plain) {
 }
 
 function ConvertFrom-AiHelperProtectedText([string]$Hex) {
+  if ($Hex.StartsWith('plain:')) { return $Hex.Substring(6) }
+  if (-not $script:AiHelperWindows) { throw 'the password in this file is encrypted for Windows; run install-remote again on this machine' }
   Add-Type -AssemblyName System.Security
   $blob = New-Object byte[] ($Hex.Length / 2)
   for ($i = 0; $i -lt $blob.Length; $i++) { $blob[$i] = [Convert]::ToByte($Hex.Substring(2 * $i, 2), 16) }
@@ -170,11 +258,17 @@ function ConvertFrom-AiHelperProtectedText([string]$Hex) {
   return [Text.Encoding]::Unicode.GetString($bytes)
 }
 
+# macOS/Linux: only the owner may read the file (Windows files are protected by DPAPI instead). No-op on Windows.
+function Set-AiHelperPrivateFile([string]$Path, [bool]$Directory = $false) {
+  if ($script:AiHelperWindows) { return }
+  try { & chmod $(if ($Directory) { '700' } else { '600' }) $Path 2>$null } catch {}
+}
+
 # Returns $null when the settings cannot be used; $script:AiHelperMqttError then says why (it ends up in hook.log).
 function Get-AiHelperMqttConfig {
   $script:AiHelperMqttError = ''
   $path = ([string]$env:AI_HELPER_MQTT_CONFIG).Trim()
-  if (-not $path) { $path = Join-Path $env:USERPROFILE '.ai-helper\mqtt.json' }
+  if (-not $path) { $path = Join-Path (Get-AiHelperDataDir) 'mqtt.json' }
   if (-not (Test-Path -LiteralPath $path)) { $script:AiHelperMqttError = "file not found: $path"; return $null }
   try {
     $c = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
@@ -331,10 +425,10 @@ function Get-AiHelperMqttDeviceState($cfg, [int]$TimeoutMs = 6000) {
 # 10 minutes ago is not sent again: the hooks repeat them on every turn.
 function Send-AiHelperMqtt([string[]]$Lines, [int]$TimeoutMs = 4000) {
   $cfg = Get-AiHelperMqttConfig
-  if (-not $cfg) { return @{ ok = $false; detail = "no mqtt config ($script:AiHelperMqttError; USERPROFILE=$env:USERPROFILE)" } }
+  if (-not $cfg) { return @{ ok = $false; detail = "no mqtt config ($script:AiHelperMqttError; home=$(Get-AiHelperHome))" } }
   $channel = $null
   try {
-    $cacheFile = Join-Path $env:TEMP 'ai-helper-status-hooks\mqtt-last.txt'
+    $cacheFile = Join-Path (Join-Path (Get-AiHelperTempDir) 'ai-helper-status-hooks') 'mqtt-last.txt'
     $last = @{}
     if ((Test-Path $cacheFile) -and ((Get-Item $cacheFile).LastWriteTime -gt (Get-Date).AddMinutes(-10))) {
       foreach ($l in @(Get-Content $cacheFile)) { $k = ([string]$l).Split(' ')[0]; if ($k) { $last[$k] = $l } }
