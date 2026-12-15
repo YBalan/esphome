@@ -21,7 +21,8 @@
 #
 # Claude Code only. Copilot CLI can run the same Claude-style hooks, but this figure is the
 # Claude plan's, so outside a Claude Code session (no CLAUDE_PROJECT_DIR / CLAUDECODE in the
-# environment) the script does nothing, unless `-Override` is given.
+# environment) the script does nothing, unless `-Override` is given. Devin (DEVIN_PROJECT_DIR set) is
+# skipped as well: it has no hook-accessible usage feed and this figure would be wrong for it.
 
 param(
   [string]$DeviceIp = "172.16.1.15",
@@ -40,6 +41,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# Devin reads these Claude-format hooks and may set Claude-style variables too, but its usage is not the Claude plan's.
+if ($Override -lt 0 -and $env:DEVIN_PROJECT_DIR) { return }
 if ($Override -lt 0 -and -not $env:CLAUDE_PROJECT_DIR -and -not $env:CLAUDECODE) { return }
 # Windows PowerShell 5.1 defaults can negotiate < TLS 1.2; api.anthropic.com needs 1.2+.
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}

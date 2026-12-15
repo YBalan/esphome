@@ -26,8 +26,8 @@ implementation), so every rule below about the script applies there too. Copilot
 
 | Script | What it does |
 |---|---|
-| `ai-helper-status-sync.ps1 -Mode <status> [-Force]` | Sends the status to the USB semaphore and/or presses the status webhook on the WiFi device, per `AI_HELPER_TRANSPORT` (skips as `unchanged` only when the status equals the cached one **and** the wanted transport(s) already got it, so with `both` a USB-only delivery is still followed by the WiFi call; the last status and how it was delivered, `<status>\|<via>`, is cached in `%TEMP%\ai-helper-status-hooks\ai-helper-status.txt`, one file for every workspace). `-Force` sends even when the cache says it was delivered (`set-idle.bat` uses it). Always exits 0 and logs to `%TEMP%\ai-helper-status-hooks\hook.log` (mode, filter, status, result, `cwd` of the workspace; the `[claude]`/`[other]` tag is only a guess from environment variables, see below). |
-| `ai-helper-usage-sync.ps1` | Pushes the Claude plan usage gauge. Does nothing unless run by Claude Code (`CLAUDE_PROJECT_DIR`/`CLAUDECODE` set), or with `-Override`. |
+| `ai-helper-status-sync.ps1 -Mode <status> [-Force]` | Sends the status to the USB semaphore and/or presses the status webhook on the WiFi device, per `AI_HELPER_TRANSPORT` (skips as `unchanged` only when the status equals the cached one **and** the wanted transport(s) already got it, so with `both` a USB-only delivery is still followed by the WiFi call; the last status and how it was delivered, `<status>\|<via>`, is cached in `%TEMP%\ai-helper-status-hooks\ai-helper-status.txt`, one file for every workspace). `-Force` sends even when the cache says it was delivered (`set-idle.bat` uses it). Always exits 0 and logs to `%TEMP%\ai-helper-status-hooks\hook.log` (mode, filter, status, result, `cwd` of the workspace; the `[devin]`/`[claude]`/`[other]` tag is only a guess from environment variables, see below). |
+| `ai-helper-usage-sync.ps1` | Pushes the Claude plan usage gauge. Does nothing unless run by Claude Code (`CLAUDE_PROJECT_DIR`/`CLAUDECODE` set), never under Devin (`DEVIN_PROJECT_DIR` set), or with `-Override`. |
 | `ai-helper-usb.ps1` | **Not a hook.** The USB transport both scripts dot-source: finds the ESP32-C3 semaphore's COM port (`VID_303A&PID_1001`), sends the command lines under a named mutex, checks the `@ok` replies, and calls the script's HTTP webhook when USB is missing or busy. Protocol, board and environment variables (`AI_HELPER_TRANSPORT`, `AI_HELPER_USB_SERIAL`): [`../README.md`](../README.md#usb-semaphore-esp32-c3). `AI_HELPER_TRANSPORT` is read from the process environment and, when empty there, from the stored user value, so a `setx` also works for sessions that are already running. The default `auto` skips the WiFi device while USB works; use `both` to drive both. Without this file next to them the scripts work as before, HTTP only. |
 
 Event mapping in `~/.claude/settings.json`:
@@ -35,9 +35,11 @@ Event mapping in `~/.claude/settings.json`:
 | Event | `-Mode` / script |
 |---|---|
 | `UserPromptSubmit` | status `reasoning`, plus usage sync |
-| `PreToolUse` (matcher `AskUserQuestion\|ExitPlanMode\|ask_user\|exit_plan_mode`) | status `need_user_action` |
+| `PreToolUse` (matcher `AskUserQuestion\|ExitPlanMode\|ask_user\|ask_user_question\|exit_plan_mode`) | status `need_user_action` |
+| `PreToolUse` (matcher `request_scope\|add_workspace_directory`; Devin permission tools) | status `allow_action` |
 | `PostToolUse` | status `reasoning` |
-| `Notification` `permission_prompt` | status `allow_action` |
+| `PermissionRequest` (Devin-specific; Claude Code also has this event) | status `allow_action` |
+| `Notification` `permission_prompt` (Claude/Copilot; Devin has no `Notification`) | status `allow_action` |
 | `Notification` `elicitation_dialog` | status `need_user_action` |
 | `Stop` | status `classify-stop`, plus usage sync |
 | `SessionEnd` | status `idle` (the session was closed or cleared; goes to the USB and/or the WiFi semaphore like every other status, per `AI_HELPER_TRANSPORT`) |
@@ -47,10 +49,14 @@ Claude-style settings but ignores the `matcher` (observed: `preToolUse` fired fo
 device flipped to `need_user_action` before each one). The script therefore re-checks the real payload and
 exits without touching the device status when it does not match:
 
-- `InteractiveTool` needs `tool_name`/`toolName` to be `AskUserQuestion`/`ask_user` or
-  `ExitPlanMode`/`exit_plan_mode` (Claude Code and the VS Code compatibility runner send this flat field).
-- `PermissionPrompt` / `ElicitationDialog` need `notification_type`/`notificationType` to be
-  `permission_prompt` / `elicitation_dialog`.
+- `InteractiveTool` needs `tool_name`/`toolName` to be `AskUserQuestion`/`ask_user`/`ask_user_question` or
+  `ExitPlanMode`/`exit_plan_mode` (Claude Code and the VS Code compatibility runner send this flat field;
+  `ask_user_question` is Devin's name for the question tool).
+- `PermissionTool` needs `tool_name` to be `request_scope` or `add_workspace_directory`: Devin tools that wait
+  for the user to approve or refuse, so they are `allow_action`, not `need_user_action`.
+- `PermissionPrompt` needs `notification_type`/`notificationType` = `permission_prompt` (Claude, Copilot)
+  **or** `hook_event_name` = `PermissionRequest` (Devin).
+- `ElicitationDialog` needs `notification_type`/`notificationType` = `elicitation_dialog`.
 - `None` (the default, used by `UserPromptSubmit`, `PostToolUse` and `Stop`) accepts every payload.
 - Copilot CLI's `preToolUse` payload has no `toolName`; it sends `toolCalls: [{name, args}]`. The filter
   therefore always ignores it there. That is intended: Copilot CLI reports `ask_user` through the
@@ -110,15 +116,29 @@ Rules for editing the hook commands in `~/.claude/settings.json`:
   working directory.
 - **Keep `; exit 0`.** Copilot CLI turns a failing `PermissionRequest`/`PreToolUse` hook into a denial, so a
   status light must never be able to fail. The status script also wraps its body in try/catch and always exits 0.
-- **Use `Notification` (`permission_prompt`, `elicitation_dialog`), not `PermissionRequest`.** Both agents
-  send these. `PermissionRequest` fires before every Copilot tool call, even auto-approved ones.
+- **Copilot: use `Notification` (`permission_prompt`, `elicitation_dialog`), not `PermissionRequest`.** Both
+  agents send the notifications. Copilot's `permissionRequest` fires before every tool call, even auto-approved
+  ones, so `copilot-hooks` does not use it. **Devin is the exception:** it has no documented `Notification`
+  event, so `PermissionRequest` is its only permission-hook equivalent and `settings-hooks.json` includes it.
+  Still to be validated in a real Devin session: if it fires for auto-approved tools too (constant false
+  `allow_action`), remove the `PermissionRequest` group and keep only the `request_scope|add_workspace_directory`
+  mapping; Devin then has no accurate hook for general permission prompts. Caveat: VS Code Copilot Chat with
+  `chat.useClaudeHooks` reads `~/.claude/settings.json` and could fire this group on every tool call.
 - **Only use events Copilot really has** (`sessionStart`, `userPromptSubmitted`, `preToolUse`,
   `permissionRequest`, `postToolUse`, `agentStop`, `notification`, ...). `AllowAction` and `Done` are not events.
-- Copilot tool names are lower case (`ask_user`), Claude's are capitalised (`AskUserQuestion`); matchers list both.
+- Copilot tool names are lower case (`ask_user`), Claude's are capitalised (`AskUserQuestion`), Devin's are
+  `ask_user_question` / `exit_plan_mode`; matchers list all of them.
 - **Do not identify the runner only from `CLAUDE_PROJECT_DIR` or `CLAUDECODE`.** VS Code's Claude-hook
-  compatibility runner can set Claude-style environment variables, so the `[claude]`/`[other]` log tag is
-  only a guess. Filter on the hook payload instead. (`ai-helper-usage-sync.ps1` still decides this from the
-  environment alone; see its header.)
+  compatibility runner and Devin can set Claude-style environment variables, so the `[devin]`/`[claude]`/`[other]`
+  log tag is only a guess (`[devin]` when `DEVIN_PROJECT_DIR` is set, checked first). Filter on the hook payload
+  instead. (`ai-helper-usage-sync.ps1` still decides this from the environment: it does nothing when
+  `DEVIN_PROJECT_DIR` is set; see its header.)
+- **Devin** (Desktop/CLI) reads `~/.claude/settings.json` too. Its payloads may have no `cwd`; the log then uses
+  `DEVIN_PROJECT_DIR`. The hook process's `%TEMP%` differs from a terminal's: under Devin Desktop the log can be
+  `%LOCALAPPDATA%\Temp\1\ai-helper-status-hooks\hook.log`. Restart the Devin session after changing
+  `settings.json`; hook definitions are read at session start. Known limits: no `elicitation_dialog` equivalent
+  (MCP/server-initiated elicitation is not covered), Stop payloads have no documented `background_tasks` (the
+  light may go to `Done` while background work runs), and no usage gauge.
 - The usage gauge is the **Claude** plan's. Don't make it run for Copilot or relabel it "GitHub Copilot";
   nothing sets Copilot's gauge automatically (it has no hook-accessible usage feed).
 

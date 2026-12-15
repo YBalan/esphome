@@ -63,6 +63,9 @@ Rules for editing the `powershell` commands in `ai-helper.json`:
 - **Use PascalCase event names** (`UserPromptSubmit`, `Stop`, ...). camelCase names (`userPromptSubmitted`,
   `agentStop`) deliver camelCase payloads instead; the script handles both field spellings, but keep one format.
 - **Stay away from `preToolUse`/`permissionRequest`** (fail-closed / fires for every tool call; see above).
+- The shared `ai-helper-status-sync.ps1` also has Devin-compatible filters (`PermissionTool`, `PermissionRequest`
+  event, `ask_user_question`). Copilot behaviour is unchanged: the Copilot hook JSON does not use those
+  filters or events.
 
 Diagnostics are shared with the Claude hooks: every run appends one line to
 `%TEMP%\ai-helper-status-hooks\hook.log`, tagged `[other]` in Copilot sessions (no `CLAUDE_PROJECT_DIR` /

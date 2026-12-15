@@ -18,11 +18,21 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "AskUserQuestion|ExitPlanMode|ask_user|exit_plan_mode",
+        "matcher": "AskUserQuestion|ExitPlanMode|ask_user|ask_user_question|exit_plan_mode",
         "hooks": [
           {
             "type": "command",
             "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '$payload=[Console]::In.ReadToEnd(); & (Join-Path $env:USERPROFILE .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode need_user_action -PayloadFilter InteractiveTool -PayloadJson $payload; exit 0'",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "request_scope|add_workspace_directory",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '$payload=[Console]::In.ReadToEnd(); & (Join-Path $env:USERPROFILE .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode allow_action -PayloadFilter PermissionTool -PayloadJson $payload; exit 0'",
             "timeout": 10
           }
         ]
@@ -34,6 +44,17 @@
           {
             "type": "command",
             "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '$payload=[Console]::In.ReadToEnd(); & (Join-Path $env:USERPROFILE .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode reasoning -PayloadJson $payload; exit 0'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '$payload=[Console]::In.ReadToEnd(); & (Join-Path $env:USERPROFILE .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode allow_action -PayloadFilter PermissionPrompt -PayloadJson $payload; exit 0'",
             "timeout": 10
           }
         ]

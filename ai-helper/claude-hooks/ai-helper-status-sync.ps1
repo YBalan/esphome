@@ -2,7 +2,7 @@ param(
   [ValidateSet("reasoning", "need_user_action", "allow_action", "done", "idle", "classify-stop")]
   [string]$Mode = "reasoning",
 
-  [ValidateSet("None", "InteractiveTool", "PermissionPrompt", "ElicitationDialog")]
+  [ValidateSet("None", "InteractiveTool", "PermissionTool", "PermissionPrompt", "ElicitationDialog")]
   [string]$PayloadFilter = "None",
 
   [string]$PayloadJson,
@@ -50,7 +50,8 @@ function Write-HookLog($message) {
     $log = Join-Path $env:TEMP "ai-helper-status-hooks\hook.log"
     New-Item -ItemType Directory -Path (Split-Path -Parent $log) -Force | Out-Null
     if ((Test-Path $log) -and (Get-Item $log).Length -gt 100KB) { Set-Content -Path $log -Value "" }
-    $agent = if ($env:CLAUDE_PROJECT_DIR -or $env:CLAUDECODE) { "claude" } else { "other" }
+    # Only a guess: Devin and the VS Code runner can also set Claude-style variables, so Devin is checked first.
+    $agent = if ($env:DEVIN_PROJECT_DIR) { "devin" } elseif ($env:CLAUDE_PROJECT_DIR -or $env:CLAUDECODE) { "claude" } else { "other" }
     $where = if ($script:HookCwd) { " cwd=$($script:HookCwd)" } else { "" }
     Add-Content -Path $log -Value ("{0:s} [{1}] {2}{3}" -f (Get-Date), $agent, $message, $where)
   } catch {
@@ -92,7 +93,8 @@ function Get-PayloadValue($payload, [string[]]$names) {
 
 function Normalize-ToolName([string]$toolName) {
   switch ($toolName) {
-    { $_ -in @("AskUserQuestion", "ask_user") } { return "ask_user" }
+    # Claude: AskUserQuestion, Copilot: ask_user, Devin: ask_user_question.
+    { $_ -in @("AskUserQuestion", "ask_user", "ask_user_question") } { return "ask_user" }
     { $_ -in @("ExitPlanMode", "exit_plan_mode") } { return "exit_plan_mode" }
     default { return $toolName.ToLowerInvariant() }
   }
@@ -112,9 +114,25 @@ function Test-PayloadFilter($payload, [string]$filter) {
 
       return (Normalize-ToolName $toolName) -in @("ask_user", "exit_plan_mode")
     }
+    # Devin tools that block until the user approves or refuses (a permission decision, not a question).
+    "PermissionTool" {
+      $toolName = Get-PayloadValue -payload $payload -names @("tool_name", "toolName")
+      if ([string]::IsNullOrWhiteSpace($toolName)) {
+        return $false
+      }
+
+      return (Normalize-ToolName $toolName) -in @("request_scope", "add_workspace_directory")
+    }
     "PermissionPrompt" {
+      # Claude/Copilot: Notification permission_prompt. Devin has no Notification event; its native
+      # PermissionRequest event is the equivalent.
       $notificationType = Get-PayloadValue -payload $payload -names @("notification_type", "notificationType")
-      return $notificationType -eq "permission_prompt"
+      if ($notificationType -eq "permission_prompt") {
+        return $true
+      }
+
+      $eventName = Get-PayloadValue -payload $payload -names @("hook_event_name", "hookEventName")
+      return $eventName -eq "PermissionRequest"
     }
     "ElicitationDialog" {
       $notificationType = Get-PayloadValue -payload $payload -names @("notification_type", "notificationType")
@@ -337,6 +355,9 @@ function Invoke-StatusWebhook($status) {
 try {
   $payload = Read-HookPayload -raw $PayloadJson
   $script:HookCwd = Get-PayloadValue -payload $payload -names @("cwd")
+  if ([string]::IsNullOrWhiteSpace($script:HookCwd) -and -not [string]::IsNullOrWhiteSpace($env:DEVIN_PROJECT_DIR)) {
+    $script:HookCwd = $env:DEVIN_PROJECT_DIR
+  }
   if (-not (Test-PayloadFilter -payload $payload -filter $PayloadFilter)) {
     $toolName = Get-PayloadValue -payload $payload -names @("tool_name", "toolName")
     $notificationType = Get-PayloadValue -payload $payload -names @("notification_type", "notificationType")
