@@ -345,6 +345,15 @@ function Invoke-StatusWebhook($status) {
     }
   }
 
+  # A question (AskUserQuestion / ExitPlanMode) is also a permission request for Claude Code: a few seconds after the
+  # red "need user action" it sends a permission_prompt notification, which would turn the light to "allow action" while the
+  # question is still open. A permission prompt cannot be waiting for the user while the question is: it never replaces a
+  # recent "need user action" (any later prompt of the agent starts with "reasoning" again, so nothing stays stuck).
+  if (-not $Force -and $status -eq "allow_action" -and $parts[0] -eq "need_user_action" -and
+      (Test-Path $stateFile) -and ((Get-Item $stateFile).LastWriteTime -gt (Get-Date).AddMinutes(-5))) {
+    return "kept need_user_action"
+  }
+
   $uri = "http://172.16.1.15/button/{0}/press" -f $endpointMap[$status]
   $http = {
     try {
