@@ -15,6 +15,10 @@ is checked, so a wrong ELF is refused. Without an id, or without the archive, th
 .esphome/build/*/build/firmware.elf (native ESP-IDF build) or
 .esphome/build/*/.pioenvs/*/firmware.elf (PlatformIO build) under the current folder is
 used and you must compare its id with the sensor yourself.
+A report marked "other-build" (a crash replayed after an update) does not say which build
+crashed: pass its ELF with --elf.
+
+Run it from the device folder, or keep it in <device folder>/tools/.
 """
 
 import argparse
@@ -25,7 +29,10 @@ import re
 import subprocess
 import sys
 
-ARCHIVE = pathlib.Path.cwd() / "elf-archive"
+HERE = pathlib.Path(__file__).resolve().parent
+# The device folder: above tools/, otherwise the current folder.
+PROJECT = HERE.parent if HERE.name == "tools" else pathlib.Path.cwd()
+ARCHIVE = PROJECT / "elf-archive"
 # Where ESPHome keeps the compiler: native ESP-IDF cache first, then PlatformIO.
 TOOLCHAIN_GLOBS = [
     (pathlib.Path.home() / "AppData/Local/esphome/Cache/idf/tools/xtensa-esp-elf", "*/xtensa-esp-elf/bin"),
@@ -35,8 +42,8 @@ TOOLCHAIN_GLOBS = [
 
 
 def build_elfs() -> list[pathlib.Path]:
-    candidates = list(pathlib.Path.cwd().glob(".esphome/build/*/build/firmware.elf"))
-    candidates += pathlib.Path.cwd().glob(".esphome/build/*/.pioenvs/*/firmware.elf")
+    candidates = list(PROJECT.glob(".esphome/build/*/build/firmware.elf"))
+    candidates += PROJECT.glob(".esphome/build/*/.pioenvs/*/firmware.elf")
     return sorted(candidates, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
@@ -96,7 +103,16 @@ def main() -> None:
     groups = address_groups(text)
     if not groups:
         sys.exit("no 0x........ addresses found in the input")
-    match = re.search(r"elf=([0-9a-fA-F]{8})", text)
+    # The record of a crash that outlived an update carries no build id. Older panic_capture.h
+    # even appended the id of the firmware running afterwards, so ignore any id here.
+    other_build = "other-build" in text
+    if other_build and args.elf is None:
+        sys.exit(
+            "other-build: an earlier firmware recorded this crash, and the report does not say which.\n"
+            "Take elf=<id> from its first report in Home Assistant history and pass that file:\n"
+            "  --elf elf-archive/firmware-<date>-<id>.elf"
+        )
+    match = None if other_build else re.search(r"elf=([0-9a-fA-F]{8})", text)
     wanted_id = match.group(1).lower() if match else None
 
     elf = args.elf or pick_elf(wanted_id)
@@ -106,7 +122,9 @@ def main() -> None:
     file_time = datetime.datetime.fromtimestamp(elf.stat().st_mtime)
     actual_id = elf_id(elf)
     print(f"ELF: {elf}  (file time {file_time:%Y-%m-%d %H:%M:%S}, id {actual_id})")
-    if wanted_id is None:
+    if other_build:
+        print("other-build: the names are right only if this is the ELF of the build that crashed.\n")
+    elif wanted_id is None:
         print("No elf=<id> in the input: compare this id with the elf= value of the Last Panic sensor.\n")
     elif actual_id != wanted_id:
         sys.exit(f"WRONG ELF: the device ran build {wanted_id}, this file is {actual_id}. The names would be wrong.")

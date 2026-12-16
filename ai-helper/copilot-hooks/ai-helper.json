@@ -1,6 +1,14 @@
 {
   "version": 1,
   "hooks": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "powershell": "Set-ExecutionPolicy Bypass -Scope Process -Force -ErrorAction SilentlyContinue; $d=if($env:COPILOT_HOME){$env:COPILOT_HOME}else{Join-Path $env:USERPROFILE .copilot}; $payload=[Console]::In.ReadToEnd(); & (Join-Path $d hooks/ai-helper/ai-helper-status-sync.ps1) -Mode idle -PayloadJson $payload; exit 0",
+        "bash": "d=\"${COPILOT_HOME:-$HOME/.copilot}\"; pwsh -NoProfile -File \"$d/hooks/ai-helper/ai-helper-status-sync.ps1\" -Mode idle >/dev/null 2>&1; exit 0",
+        "timeoutSec": 10
+      }
+    ],
     "UserPromptSubmit": [
       {
         "type": "command",
