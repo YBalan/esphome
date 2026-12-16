@@ -5,11 +5,11 @@ These hooks are **user level**: the definition lives in `~/.claude/settings.json
 add the same events to a repo's `.claude/settings.json`: user and project hooks are both applied, so each hook
 would run twice (and the usage sync would ping the API twice).
 
-**Source of truth: the esphome repo, `ai-helper/claude-hooks/`.** `~/.claude/hooks/ai-helper/` is an installed
+**Source of truth: the esphome repo, `ai-helper/tools/claude-hooks/`.** `~/.claude/hooks/ai-helper/` is an installed
 copy of it (edit the repo copy, not the installed one). After a Windows reinstall or on a new PC, clone the repo
 and run
 
-    powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper\claude-hooks\install.ps1
+    powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper\tools\claude-hooks\install.ps1
 
 It copies the scripts and this README to `~/.claude/hooks/ai-helper/` and merges `settings-hooks.json` into
 `~/.claude/settings.json`. **Existing hooks are merged, not overwritten:** only hooks whose command runs
@@ -26,19 +26,36 @@ hook command and a few OS details differ, and the installer picks them:
 
 | | Windows | macOS / Linux |
 |---|---|---|
-| install | `install-usb-only.bat` / `install-remote.bat` or `install.ps1` | `./install-usb-only.sh` / `./install-remote.sh` or `pwsh -File install.ps1` (macOS: `brew install powershell` once) |
+| install | `install-usb` / `install-mqtt` (`.bat` in the zip; `tools/install-usb.ps1` from a clone) or `install.ps1` | `install-usb.command` / `install-mqtt.command` (macOS zip), `pwsh -File tools/install-usb.ps1` (Linux), or `pwsh -File install.ps1` (macOS: `brew install --cask powershell` once) |
 | hook command (generated from the `{{POWERSHELL}}` / `{{HOME}}` template in `settings-hooks.json`) | `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '... $env:USERPROFILE ...'` | `pwsh -NoProfile -Command '... $HOME ...'` |
 | the board's port | found through the registry (`COMn`) | macOS `/dev/cu.usbmodem*` (found with `ioreg`), Linux `/dev/ttyACM*` (found in `/sys`); VID 303A, PID 1001 |
 | stored transport setting | `setx AI_HELPER_TRANSPORT` (user variable) | `~/.ai-helper/transport` (first line; also read on Windows) |
 | MQTT password in `~/.ai-helper/mqtt.json` | DPAPI (this user, this PC) | `plain:` text in a file with mode 600 |
 | log / state | `%TEMP%\ai-helper-status-hooks\` | `~/.ai-helper/state/ai-helper-status-hooks/` (private, mode 700; not the shared `/tmp`) |
 
+**Agents x platforms.** All of them run the scripts of this folder; they differ only in where the hook definition lives and
+how the command starts. `check-hooks.ps1` (VS Code task **AI Helper: check hooks consistency**) verifies that the table
+and the three definition files agree: the same events map to the same `-Mode`, no command has a hard-coded shell, every
+Copilot hook has both commands.
+
+| Agent | Definition (installed by) | Windows command | macOS / Linux command |
+|---|---|---|---|
+| Claude Code | `settings-hooks.json` -> `~/.claude/settings.json` (`claude-hooks/install.ps1`) | `powershell.exe ... -Command '...'` | `pwsh -NoProfile -Command '...'` |
+| Devin (CLI, Desktop) | reads the same `~/.claude/settings.json`; `DEVIN_PROJECT_DIR` marks it | same as Claude | same as Claude |
+| GitHub Copilot | `ai-helper.json` -> `~/.copilot/hooks/` (`copilot-hooks/install.ps1`) | its `powershell` field | its `bash` field (`pwsh -NoProfile -File ...`) |
+| OpenAI Codex (CLI, ChatGPT desktop app) | `hooks.template.json` -> `~/.codex/hooks.json` (`codex-hooks/install.ps1`) | `powershell.exe ... -File "<script>"` | `pwsh -NoProfile -File "<script>"` |
+
+Events that all four have: session start (`idle`), prompt and tool use (`reasoning`), stop (`classify-stop`), session end (`idle`).
+The rest is deliberate: the question/plan tools and the Devin permission events only exist in the Claude format, Copilot has
+`Notification` but no `PreToolUse`/`PermissionRequest` (fail-closed there), Codex has `PermissionRequest` and `Interrupt` but no
+question event. Not run on a real Devin, Codex, Mac or Linux yet; Windows is the tested platform.
+
 Unix limits: the Claude usage gauge (`ai-helper-usage-sync.ps1`) reads `~/.claude/.credentials.json`, but macOS keeps the Claude Code login in the
 Keychain, so there the gauge stays untouched. The macOS and Linux port discovery was tested on Linux only with a pseudo-terminal pair
-and on macOS only against a sample `ioreg` tree: check it with a real board (`./install-usb-only.sh` prints the port, or its error).
+and on macOS only against a sample `ioreg` tree: check it with a real board (`install-usb` prints the port, or its error).
 
 GitHub Copilot (CLI and the desktop app) has its **own user-level hooks** in `~/.copilot/hooks/`, installed
-from the esphome repo's `ai-helper/copilot-hooks/` — see its README for the mapping and installer. They reuse
+from the esphome repo's `ai-helper/tools/copilot-hooks/` — see its README for the mapping and installer. They reuse
 `ai-helper-status-sync.ps1` from this folder (the Copilot installer copies it; there is no second
 implementation), so every rule below about the script applies there too. Copilot does not read
 `~/.claude/settings.json` and Claude does not read `~/.copilot/hooks/`, so the two pipelines never double-fire.
@@ -47,11 +64,11 @@ implementation), so every rule below about the script applies there too. Copilot
 |---|---|
 | `ai-helper-status-sync.ps1 -Mode <status> [-Force]` | Sends the status to the USB semaphore and/or presses the status webhook on the WiFi device, per `AI_HELPER_TRANSPORT` (skips as `unchanged` only when the status equals the cached one **and** the wanted transport(s) already got it, so with `both` a USB-only delivery is still followed by the WiFi call; the last status and how it was delivered, `<status>\|<via>`, is cached in `%TEMP%\ai-helper-status-hooks\ai-helper-status.txt`, one file for every workspace). `-Force` sends even when the cache says it was delivered (`set-idle.bat` uses it). Always exits 0 and logs to `%TEMP%\ai-helper-status-hooks\hook.log` (mode, filter, status, result, `cwd` of the workspace; the `[devin]`/`[claude]`/`[other]` tag is only a guess from environment variables, see below). |
 | `ai-helper-usage-sync.ps1` | Pushes the Claude plan usage gauge. Does nothing unless run by Claude Code (`CLAUDE_PROJECT_DIR`/`CLAUDECODE` set), never under Devin (`DEVIN_PROJECT_DIR` set), or with `-Override`. |
-| `ai-helper-usb.ps1` | **Not a hook.** The USB transport both scripts dot-source: finds the ESP32-C3 semaphore's COM port (`VID_303A&PID_1001`), sends the command lines under a named mutex, checks the `@ok` replies, and calls the script's HTTP webhook when USB is missing or busy. Protocol, board and environment variables (`AI_HELPER_TRANSPORT`, `AI_HELPER_USB_SERIAL`): [`../README.md`](../README.md#usb-semaphore-esp32-c3). `AI_HELPER_TRANSPORT` is read from the process environment and, when empty there, from the stored user value, so a `setx` also works for sessions that are already running. The default `auto` skips the WiFi device while USB works; use `both` to drive both. Without this file next to them the scripts work as before, HTTP only. |
+| `ai-helper-usb.ps1` | **Not a hook.** The USB transport both scripts dot-source: finds the ESP32-C3 semaphore's COM port (`VID_303A&PID_1001`), sends the command lines under a named mutex, checks the `@ok` replies, and calls the script's HTTP webhook when USB is missing or busy. Protocol, board and environment variables (`AI_HELPER_TRANSPORT`, `AI_HELPER_USB_SERIAL`): [`../../README.md`](../../README.md#usb-semaphore-esp32-c3). `AI_HELPER_TRANSPORT` is read from the process environment and, when empty there, from the stored user value, so a `setx` also works for sessions that are already running. The default `auto` skips the WiFi device while USB works; use `both` to drive both. Without this file next to them the scripts work as before, HTTP only. |
 
 Other agents run these scripts too: [Copilot](../copilot-hooks/README.md) and [Codex](../codex-hooks/README.md) have
 their own installers that copy them, and **Devin** (CLI/Desktop) reads `~/.claude/settings.json` by default, so these
-hooks should also fire in Devin sessions (see [Devin](../README.md#devin); untested). The `[claude]`, `[codex]`,
+hooks should also fire in Devin sessions (see [Devin](../../README.md#devin); untested). The `[claude]`, `[codex]`,
 `[devin]` or `[other]` tag in `hook.log` is a guess: the installed folder (`.codex`), `DEVIN_PROJECT_DIR`,
 `CLAUDE_PROJECT_DIR`/`CLAUDECODE`.
 

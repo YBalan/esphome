@@ -1,19 +1,21 @@
 <#
 Sets up the AI Helper hooks on a machine that has NO semaphore but runs coding agents (an AWS WorkSpace, a remote dev
-box): the hooks publish every status to an MQTT broker, and a semaphore flashed with semaphore-remote-device.yaml
+box): the hooks publish every status to an MQTT broker, and a semaphore flashed with semaphore-mqtt-device.yaml
 (subscribed to the same topic base) shows it. Per user, no admin rights, nothing runs in the background.
 
-  Windows:        install-remote.bat   (asks for the broker, user name, password and topic base)
-  macOS / Linux:  ./install-remote.sh (the same questions; needs PowerShell 7: macOS 'brew install powershell')
-  or directly:    powershell -NoProfile -ExecutionPolicy Bypass -File install-remote.ps1 -Broker host -Username hooks -Base ai-helper/xyz   (Windows)
-                  pwsh -NoProfile -File install-remote.ps1 -Broker host -Username hooks -Base ai-helper/xyz                          (macOS/Linux)
-        [-Agents claude,copilot] [-Port 8883] [-Transport tls|wss] [-NoTest]
+  Windows:        install-mqtt.bat   (in the zip; asks for the broker, user name, password and topic base)
+  macOS / Linux:  pwsh -NoProfile -File install-mqtt.ps1   (the same questions; PowerShell 7: macOS 'brew install --cask powershell')
+  or directly:    powershell -NoProfile -ExecutionPolicy Bypass -File install-mqtt.ps1 -Broker host -Username hooks -Base ai-helper/xyz   (Windows)
+                  pwsh -NoProfile -File install-mqtt.ps1 -Broker host -Username hooks -Base ai-helper/xyz                          (macOS/Linux)
+        [-Agents claude,copilot,codex] [-Port 8883] [-Transport tls|wss] [-NoTest]
+  install-mqtt.ps1 claude               only Claude Code (Devin reads the same ~/.claude hooks); also copilot, codex, or a list
+  install-mqtt.ps1 uninstall            back to the default transport (the hook scripts stay installed)
   -NoHooks / -NoTransportEnv: write only the MQTT settings / do not touch AI_HELPER_TRANSPORT (for scripted setups)
-  ... -File install-remote.ps1 -Uninstall              back to the default transport (the hook scripts stay installed)
+  ... -File install-mqtt.ps1 -Uninstall              back to the default transport (the hook scripts stay installed)
 
 What it does (it logs in to the broker first: a wrong address, user name or password stops it before anything is
 changed; -NoTest skips that check):
-  1. installs the hooks of the chosen agents (the same installers install-usb-only.bat runs; default: claude, copilot)
+  1. installs the hooks of the chosen agents (the same installers install-usb runs; default: claude, copilot)
   2. writes ~/.ai-helper/mqtt.json; on Windows the password is encrypted with DPAPI for this user (it cannot be read on
      another PC or by another user), on macOS/Linux the file is mode 600 (only you can read it)
   3. selects the mqtt transport: AI_HELPER_TRANSPORT=mqtt for your user (Windows) or ~/.ai-helper/transport (macOS/Linux)
@@ -23,12 +25,12 @@ Use the PUBLISH-ONLY credential of the broker here, not the device's.
 Runs on Windows PowerShell 5.1 and PowerShell 7 (Windows, macOS, Linux). Keep this file ASCII.
 #>
 param(
+  [Parameter(Position = 0)][string[]]$Agents = @('claude', 'copilot'),
   [string]$Broker,
   [string]$Username,
   [string]$Base,
   [int]$Port = 0,
   [ValidateSet('', 'tls', 'wss')][string]$Transport = '',
-  [string[]]$Agents = @('claude', 'copilot'),
   [securestring]$Password,
   [switch]$NoHooks,
   [switch]$NoTransportEnv,
@@ -48,6 +50,9 @@ $helper = Join-Path (Join-Path $here 'claude-hooks') 'ai-helper-usb.ps1'
 $psHost = if ($onWindows) { 'powershell.exe' } else { (Get-Process -Id $PID).Path }
 $psArgs = if ($onWindows) { @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File') } else { @('-NoProfile', '-File') }
 
+$Agents = @($Agents | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+if ($Agents -contains 'uninstall') { $Uninstall = $true }
+
 if ($Uninstall) {
   if ($onWindows) { [Environment]::SetEnvironmentVariable('AI_HELPER_TRANSPORT', $null, 'User') }
   Remove-Item $transportFile -Force -ErrorAction SilentlyContinue
@@ -56,8 +61,8 @@ if ($Uninstall) {
   exit 0
 }
 
-$Agents = @($Agents | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-foreach ($a in $Agents) { if ($a -notin @('claude', 'copilot')) { throw "Unknown agent '$a' (claude, copilot)" } }
+if ($Agents -contains 'all') { $Agents = @('claude', 'copilot') }
+foreach ($a in $Agents) { if ($a -notin @('claude', 'copilot', 'codex')) { throw "Unknown agent '$a' (claude, copilot, codex)" } }
 
 if (-not $Broker)   { $Broker = Read-Host 'MQTT broker address (copy it exactly from the EMQX page, <id>.<region>.emqxsl.com)' }
 if (-not $Username) { $Username = Read-Host 'MQTT user name (the publish-only one)' }
@@ -151,12 +156,12 @@ if (-not $NoTransportEnv) {
 if (-not $NoTest) {
   Write-Host ""
   Write-Host 'Test: the semaphore should show Reasoning for 3 seconds, then Idle.'
-  $a = Send-AiHelperMqtt -Lines 'reasoning' -TimeoutMs 8000
+  $a = Send-AiHelperMqtt -Lines 'reasoning' -TimeoutMs 8000 -Force
   if ($a.ok) {
     Start-Sleep -Seconds 3
-    $b = Send-AiHelperMqtt -Lines 'idle' -TimeoutMs 8000
+    $b = Send-AiHelperMqtt -Lines 'idle' -TimeoutMs 8000 -Force
   }
-  if ($a.ok -and $b.ok) { Write-Host 'Published to the broker. If the light did not change: is the semaphore flashed with semaphore-remote-device.yaml, on WiFi, and using the same topic base?' }
+  if ($a.ok -and $b.ok) { Write-Host 'Published to the broker. If the light did not change: is the semaphore flashed with semaphore-mqtt-device.yaml, on WiFi, and using the same topic base?' }
   elseif (-not $a.ok) { Write-Host ("FAILED: " + $a.detail) } else { Write-Host ("FAILED: " + $b.detail) }
 }
 

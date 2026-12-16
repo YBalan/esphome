@@ -3,7 +3,7 @@ Installs the AI Helper GitHub Copilot hooks at USER level (Copilot CLI + the Cop
 
   Windows:        powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1           install / update
                   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Check    report differences only (exit 1 = not in sync)
-  macOS / Linux:  pwsh -NoProfile -File install.ps1 [-Check]       (PowerShell 7: macOS 'brew install powershell')
+  macOS / Linux:  pwsh -NoProfile -File install.ps1 [-Check]       (PowerShell 7: macOS 'brew install --cask powershell')
 
 What it does:
   1. copies ai-helper.json to <CopilotDir>\hooks\ai-helper.json (Copilot loads every *.json in that directory)

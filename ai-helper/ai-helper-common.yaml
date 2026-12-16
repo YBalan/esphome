@@ -85,7 +85,7 @@ http_request:
   # request (incl. the TLS handshake in esp_http_client_open, which is otherwise
   # not fed and can exceed the 5s default WDT -> panic reboot). It replaces the
   # window even when the baseline is larger, so keep it at least equal to
-  # CONFIG_ESP_TASK_WDT_TIMEOUT_S in ai-helper.yaml (30s).
+  # CONFIG_ESP_TASK_WDT_TIMEOUT_S in ai-helper-device.yaml (30s).
   watchdog_timeout: 30s
   # Certificate-bundle verification is the heaviest stack/heap consumer in the
   # TLS handshake and runs on the main loop task; it has caused reboots

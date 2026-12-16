@@ -7,13 +7,13 @@ is set) — and the status script lives next to it in `~/.copilot/hooks/ai-helpe
 separate from the Claude hooks (`~/.claude/`, see [`../claude-hooks/README.md`](../claude-hooks/README.md));
 neither agent reads the other's user-level files, so nothing runs twice.
 
-**Source of truth: the esphome repo, `ai-helper/copilot-hooks/`.** The installed copy must not be edited. The
+**Source of truth: the esphome repo, `ai-helper/tools/copilot-hooks/`.** The installed copy must not be edited. The
 status script itself is shared with the Claude hooks — the installer copies
 [`../claude-hooks/ai-helper-status-sync.ps1`](../claude-hooks/ai-helper-status-sync.ps1) and the USB transport it
 dot-sources, [`../claude-hooks/ai-helper-usb.ps1`](../claude-hooks/ai-helper-usb.ps1) (USB first for the ESP32-C3
 semaphore, HTTP webhook as the fallback), there is no second implementation. After a Windows reinstall or on a new PC, clone the repo and run
 
-    powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper\copilot-hooks\install.ps1
+    powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper\tools\copilot-hooks\install.ps1
 
 or the VS Code task **`AI Helper: install Copilot hooks`** (`AI Helper: check Copilot hooks (no changes)` is the
 read-only check; exit code 1 = not in sync). The installer backs up whatever it changes to

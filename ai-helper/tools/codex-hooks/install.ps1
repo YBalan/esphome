@@ -1,14 +1,16 @@
 <#
 Installs the AI Helper Codex hooks at USER level (Codex CLI and the Codex part of the ChatGPT desktop app).
 
-  powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1           install / update
-  powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Check    report differences only (exit 1 = not in sync)
+  Windows:        powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1           install / update
+                  powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Check    report differences only (exit 1 = not in sync)
+  macOS / Linux:  pwsh -NoProfile -File install.ps1 [-Check]       (PowerShell 7: macOS 'brew install --cask powershell')
 
 What it does:
   1. copies ai-helper-status-sync.ps1 and ai-helper-usb.ps1 (the shared scripts of ..\claude-hooks\) and this folder's
      README to <CodexDir>\hooks\ai-helper\
   2. merges hooks.template.json into <CodexDir>\hooks.json. The {{SCRIPT}} placeholder becomes the absolute path of the
-     installed status script (forward slashes, so the command works whichever shell Codex uses on Windows). Hooks
+     installed status script (forward slashes, so the command works whichever shell Codex uses on Windows), and
+     {{POWERSHELL}} the command that runs it on this OS (Windows: powershell.exe, as the other agents; macOS/Linux: pwsh). Hooks
      whose command runs ai-helper-status-sync.ps1 or ai-helper-usage-sync.ps1 (from any folder) are replaced; every
      other hook, also one that shares a group with ours, and every other key of hooks.json is kept. A missing
      hooks.json is created. Hooks in config.toml ([hooks] tables) are never touched.
@@ -18,25 +20,30 @@ Running it again when nothing differs changes nothing. An unreadable hooks.json 
 script is NOT installed: it reports the Claude plan.
 After installing, open Codex and run /hooks: review and trust the AI Helper hooks. Codex does not run a hook it has
 not been told to trust, and a changed hook has to be trusted again.
-Works on Windows PowerShell 5.1 (what a fresh Windows has). Keep this file ASCII.
+Works on Windows PowerShell 5.1 (what a fresh Windows has, and what the Windows hook commands run) and on PowerShell 7 on
+Windows, macOS and Linux. Keep this file ASCII.
 #>
 param(
-  [string]$CodexDir = $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }),
+  [string]$CodexDir = $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) '.codex' }),
   [switch]$Check
 )
 
 $ErrorActionPreference = 'Stop'
 $src          = $PSScriptRoot
 $claudeHooks  = Join-Path (Split-Path -Parent $src) 'claude-hooks'
-$scriptDir    = Join-Path $CodexDir 'hooks\ai-helper'
+$scriptDir    = Join-Path (Join-Path $CodexDir 'hooks') 'ai-helper'
 $hooksPath    = Join-Path $CodexDir 'hooks.json'
 $templatePath = Join-Path $src 'hooks.template.json'
 $ownedScript  = 'ai-helper-(status|usage)-sync\.ps1'     # a hook running one of our scripts is ours, wherever it lives
-$backupDir    = Join-Path $CodexDir ('backups\ai-helper-install-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$backupDir    = Join-Path (Join-Path $CodexDir 'backups') ('ai-helper-install-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $utf8NoBom    = New-Object System.Text.UTF8Encoding($false)
 $todo         = New-Object System.Collections.Generic.List[string]
 
 function Read-Text([string]$path) { ([IO.File]::ReadAllText($path)) -replace "`r`n", "`n" }
+
+# The hook command line of this OS. Windows keeps powershell.exe (5.1 is always there); elsewhere PowerShell 7 is pwsh.
+$onWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or [bool]$IsWindows
+$powershell = if ($onWindows) { 'powershell.exe -NoProfile -ExecutionPolicy Bypass' } else { 'pwsh -NoProfile' }
 
 function Backup([string]$path, [string]$relative) {
   if (-not (Test-Path $path)) { return }
@@ -71,13 +78,13 @@ $copy = @()
 foreach ($m in $map) {
   if (-not (Test-Path $m.from)) { throw "Missing source file: $($m.from)" }
   $to = Join-Path $scriptDir $m.name
-  if (-not (Test-Path $to)) { $todo.Add("add     hooks\ai-helper\$($m.name)"); $copy += $m }
-  elseif ((Read-Text $m.from).TrimEnd() -cne (Read-Text $to).TrimEnd()) { $todo.Add("update  hooks\ai-helper\$($m.name)"); $copy += $m }
+  if (-not (Test-Path $to)) { $todo.Add("add     hooks/ai-helper/$($m.name)"); $copy += $m }
+  elseif ((Read-Text $m.from).TrimEnd() -cne (Read-Text $to).TrimEnd()) { $todo.Add("update  hooks/ai-helper/$($m.name)"); $copy += $m }
 }
 
 # ---- 2. hooks.json -------------------------------------------------------------------------------------------
 $statusScript = (Join-Path $scriptDir 'ai-helper-status-sync.ps1') -replace '\\', '/'
-$templateText = (Get-Content -Raw -Encoding UTF8 $templatePath).Replace('{{SCRIPT}}', $statusScript)
+$templateText = (Get-Content -Raw -Encoding UTF8 $templatePath).Replace('{{POWERSHELL}}', $powershell).Replace('{{SCRIPT}}', $statusScript)
 $snippet = $templateText | ConvertFrom-Json
 if (-not $snippet.hooks) { throw 'hooks.template.json has no "hooks" block' }
 
@@ -126,7 +133,7 @@ if ($createFile) {
 if ($todo.Count -eq 0) { Write-Host "Already in sync: $CodexDir"; exit 0 }
 if ($Check) { $todo | ForEach-Object { Write-Host "differs: $_" }; exit 1 }
 
-foreach ($m in $copy) { Backup (Join-Path $scriptDir $m.name) "hooks\ai-helper\$($m.name)" }
+foreach ($m in $copy) { Backup (Join-Path $scriptDir $m.name) "hooks/ai-helper/$($m.name)" }
 if ($hooksText) { Backup $hooksPath 'hooks.json' }
 
 New-Item -ItemType Directory -Force -Path $scriptDir | Out-Null

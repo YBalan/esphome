@@ -10,15 +10,16 @@
 #   http             HTTP webhook only (the behaviour before the USB device existed)
 #   both             USB and HTTP, e.g. the USB semaphore and the WiFi device both on the desk
 #   mqtt             MQTT only: every command is published to an MQTT broker (config: ~/.ai-helper/mqtt.json, written by
-#                    install-remote.bat / install-remote.sh) and a semaphore that is subscribed to it
-#                    (semaphore-remote-device.yaml) shows it. For a machine without the device, e.g. an AWS WorkSpace.
-#                    Neither USB nor HTTP is tried.
+#                    install-mqtt) and a semaphore that is subscribed to it
+#                    (semaphore-mqtt-device.yaml) shows it. For a machine without the device, e.g. an AWS WorkSpace.
+#                    Neither USB nor HTTP is tried. A broker that fails (unreachable, login refused) is not tried again for
+#                    30 seconds: hooks run synchronously and PostToolUse fires on every tool call.
 # The process environment wins; when it has no value the stored value is used, so a change takes effect in sessions that
 # are already running: on Windows the stored user variable (setx), on every OS the first line of ~/.ai-helper/transport.
 # AI_HELPER_MQTT_CONFIG (environment, optional): path of the MQTT settings file, default ~/.ai-helper/mqtt.json
 #   {"host":"...","port":8883,"username":"...","password":"<see below>","base":"ai-helper/<id>"}
 #   password: on Windows the hex of a DPAPI blob for this user (ConvertTo-AiHelperProtectedText), useless on another PC or
-#   user; on macOS/Linux "plain:<text>" in a file only its owner can read (mode 600), written by install-remote.
+#   user; on macOS/Linux "plain:<text>" in a file only its owner can read (mode 600), written by install-mqtt.
 #   Optional: "transport":"wss" (MQTT over WebSocket, default port 8084, "wsPath":"/mqtt") for networks that block 8883.
 # AI_HELPER_USB_SERIAL (environment, optional): the board's USB serial number (its MAC, any separators, e.g.
 #   34:CD:B0:D1:2E:5C) to use one specific board when several ESP32 boards with native USB are plugged in.
@@ -65,7 +66,7 @@ $script:AiHelperUsbKey = 'VID_303A&PID_1001'
 function Get-AiHelperTransport {
   $t = ([string]$env:AI_HELPER_TRANSPORT).Trim().ToLowerInvariant()
   if (-not $t -and $script:AiHelperWindows) {
-    # A program only sees a variable that was set (setx, install-usb-only.bat) before it started. Hooks are read and run
+    # A program only sees a variable that was set (setx, install-usb) before it started. Hooks are read and run
     # by agent sessions that are already open, so fall back to the stored user value: the setting applies at once.
     try { $t = ([string][Environment]::GetEnvironmentVariable('AI_HELPER_TRANSPORT', 'User')).Trim().ToLowerInvariant() } catch {}
   }
@@ -265,7 +266,7 @@ function ConvertTo-AiHelperProtectedText([string]$Plain) {
 
 function ConvertFrom-AiHelperProtectedText([string]$Hex) {
   if ($Hex.StartsWith('plain:')) { return $Hex.Substring(6) }
-  if (-not $script:AiHelperWindows) { throw 'the password in this file is encrypted for Windows; run install-remote again on this machine' }
+  if (-not $script:AiHelperWindows) { throw 'the password in this file is encrypted for Windows; run install-mqtt again on this machine' }
   Add-Type -AssemblyName System.Security
   $blob = New-Object byte[] ($Hex.Length / 2)
   for ($i = 0; $i -lt $blob.Length; $i++) { $blob[$i] = [Convert]::ToByte($Hex.Substring(2 * $i, 2), 16) }
@@ -316,12 +317,38 @@ function ConvertTo-MqttPacket([byte]$FixedHeader, [byte[]]$Body) {
   return [byte[]](@($FixedHeader) + $len.ToArray() + $Body)
 }
 
+# The text of a "source" line as the board accepts it: no control characters and at most $MaxBytes bytes of UTF-8 (the
+# board's text entity counts bytes, not characters, so 32 Cyrillic letters would be dropped there). Longer text is cut at a
+# character boundary, never in the middle of one.
+function ConvertTo-AiHelperSourceText([string]$Text, [int]$MaxBytes = 32) {
+  $clean = ([regex]::Replace([string]$Text, '[\x00-\x1F\x7F]', '')).Trim()
+  $utf8 = [Text.Encoding]::UTF8
+  if ($utf8.GetByteCount($clean) -le $MaxBytes) { return $clean }
+  $sb = New-Object System.Text.StringBuilder
+  $bytes = 0
+  $i = 0
+  while ($i -lt $clean.Length) {
+    $n = 1
+    if ([char]::IsHighSurrogate($clean[$i]) -and ($i + 1) -lt $clean.Length -and [char]::IsLowSurrogate($clean[$i + 1])) { $n = 2 }
+    $piece = $clean.Substring($i, $n)
+    $b = $utf8.GetByteCount($piece)
+    if ($bytes + $b -gt $MaxBytes) { break }
+    [void]$sb.Append($piece)
+    $bytes += $b
+    $i += $n
+  }
+  return $sb.ToString().TrimEnd()
+}
+
 # One command line of the hook protocol -> @{ topic; payload }, or $null for a line the broker has no use for.
 # Status words, usage and source each have a retained topic, so a semaphore that boots later shows the last state.
 function ConvertTo-AiHelperMqttMessage([string]$Line, [string]$Base) {
   if ($Line -match '^(reasoning|need_user_action|allow_action|done|idle)$') { return @{ topic = "$Base/status"; payload = $Line } }
   if ($Line -match '^usage (\d{1,3})$') { return @{ topic = "$Base/usage"; payload = $Matches[1] } }
-  if ($Line -match '^source (.{1,32})$') { return @{ topic = "$Base/source"; payload = $Matches[1] } }
+  if ($Line -match '^source (.+)$') {
+    $text = ConvertTo-AiHelperSourceText $Matches[1]
+    if ($text) { return @{ topic = "$Base/source"; payload = $text } }
+  }
   return $null
 }
 
@@ -465,6 +492,37 @@ function Get-AiHelperMqttCacheName($cfg) {
   return 'mqtt-last-' + $hash.Substring(0, 16) + '.txt'
 }
 
+# After a failure (broker unreachable, login refused, no PUBACK) the destination is paused: a marker file holds the time and
+# the error, and until $script:AiHelperMqttCooldown seconds have passed Send-AiHelperMqtt answers at once instead of waiting
+# out another connect timeout. Without it every hook of a session would block the agent for the whole timeout while the
+# broker is down (PostToolUse fires on every tool call). A successful publish removes the marker.
+$script:AiHelperMqttCooldown = 30
+
+function Get-AiHelperEpochSeconds { [long][math]::Floor(((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds) }
+
+# $null when the destination may be tried, else the last error and the seconds left.
+function Get-AiHelperMqttCooldown([string]$File) {
+  try {
+    if (-not $File -or -not (Test-Path -LiteralPath $File)) { return $null }
+    $raw = [string](Get-Content -LiteralPath $File -TotalCount 1 -ErrorAction Stop)
+    if ($raw -match '^(\d+)\|(.*)$') {
+      $age = (Get-AiHelperEpochSeconds) - [long]$Matches[1]
+      if ($age -ge 0 -and $age -lt $script:AiHelperMqttCooldown) {
+        return ('{0}; next try in {1}s' -f $Matches[2], ($script:AiHelperMqttCooldown - $age))
+      }
+    }
+  } catch {}
+  return $null
+}
+
+function Set-AiHelperMqttCooldown([string]$File, [string]$Detail) {
+  try {
+    if (-not $File) { return }
+    New-Item -ItemType Directory -Path (Split-Path -Parent $File) -Force | Out-Null
+    Set-Content -LiteralPath $File -Value ('{0}|{1}' -f (Get-AiHelperEpochSeconds), (([string]$Detail -split '[\r\n]')[0]))
+  } catch {}
+}
+
 # Publishes command lines (the same lines Send-AiHelperUsb writes) to the broker, QoS 1 and retained, over one short
 # connection. Returns @{ ok = bool; detail = text }. The hooks repeat "usage" and "source" on every turn, so a line
 # that was published to this destination less than 10 minutes ago is not sent again; a status is skipped only when the
@@ -473,6 +531,7 @@ function Get-AiHelperMqttCacheName($cfg) {
 # -Force publishes everything, whatever was published before. Hooks run in parallel processes, each with its own
 # connection, so the publishes of statuses are done one at a time (a named mutex), and a status that a newer hook has
 # already asked for while this one waited is dropped: a slow "reasoning" can no longer land after a later "done".
+# A destination that just failed is paused for $script:AiHelperMqttCooldown seconds (see above); -Force ignores the pause.
 function Send-AiHelperMqtt([string[]]$Lines, [int]$TimeoutMs = 4000, [switch]$Force) {
   $cfg = Get-AiHelperMqttConfig
   if (-not $cfg) { return @{ ok = $false; detail = "no mqtt config ($script:AiHelperMqttError; home=$(Get-AiHelperHome))" } }
@@ -484,6 +543,7 @@ function Send-AiHelperMqtt([string[]]$Lines, [int]$TimeoutMs = 4000, [switch]$Fo
     $dir = Join-Path (Get-AiHelperTempDir) 'ai-helper-status-hooks'
     $cacheFile = Join-Path $dir $cacheName
     $seqFile = Join-Path $dir ($cacheName -replace '^mqtt-last-', 'mqtt-seq-')
+    $downFile = Join-Path $dir ($cacheName -replace '^mqtt-last-', 'mqtt-down-')
     $stamp = [DateTime]::UtcNow.Ticks
     $hasStatus = $false
     foreach ($l in $Lines) { if ((Get-AiHelperMqttCacheKey $l) -eq 'status') { $hasStatus = $true } }
@@ -521,8 +581,12 @@ function Send-AiHelperMqtt([string[]]$Lines, [int]$TimeoutMs = 4000, [switch]$Fo
     }
     if ($messages.Count -eq 0) { return @{ ok = $true; detail = 'unchanged' } }
 
+    if (-not $Force) {
+      $paused = Get-AiHelperMqttCooldown $downFile
+      if ($paused) { return @{ ok = $false; detail = "mqtt paused after a failure ($paused)" } }
+    }
     $conn = Connect-AiHelperMqtt $cfg $TimeoutMs
-    if (-not $conn.ok) { return @{ ok = $false; detail = $conn.detail } }
+    if (-not $conn.ok) { Set-AiHelperMqttCooldown $downFile $conn.detail; return @{ ok = $false; detail = $conn.detail } }
     $channel = $conn.channel
 
     $id = 0
@@ -531,7 +595,10 @@ function Send-AiHelperMqtt([string[]]$Lines, [int]$TimeoutMs = 4000, [switch]$Fo
       $pub = [byte[]](@((ConvertTo-MqttString $m.topic) + @([byte]($id -shr 8), [byte]($id -band 255)) + [Text.Encoding]::UTF8.GetBytes($m.payload)))
       & $channel.write (ConvertTo-MqttPacket 0x33 $pub)       # PUBLISH, QoS 1, retain
       $puback = & $channel.read 4
-      if ($puback[0] -ne 0x40) { return @{ ok = $false; detail = "mqtt: no PUBACK ($($puback[0]))" } }
+      if ($puback[0] -ne 0x40) {
+        Set-AiHelperMqttCooldown $downFile "mqtt: no PUBACK ($($puback[0]))"
+        return @{ ok = $false; detail = "mqtt: no PUBACK ($($puback[0]))" }
+      }
     }
     try { & $channel.write ([byte[]](0xE0, 0)) } catch {}
 
@@ -541,9 +608,11 @@ function Send-AiHelperMqtt([string[]]$Lines, [int]$TimeoutMs = 4000, [switch]$Fo
     try {
       Set-Content -LiteralPath $cacheFile -Value @($last.Keys | Where-Object { ($now - $last[$_].time) -lt 600 } | ForEach-Object { '{0}|{1}' -f $last[$_].time, $last[$_].line })
     } catch {}
+    try { Remove-Item -LiteralPath $downFile -Force -ErrorAction SilentlyContinue } catch {}
     return @{ ok = $true; detail = 'mqtt' }
   } catch {
     $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }
+    Set-AiHelperMqttCooldown $downFile "mqtt error: $($e.Message)"
     return @{ ok = $false; detail = "mqtt error: $($e.Message)" }
   } finally {
     if ($channel) { try { & $channel.close } catch {} }

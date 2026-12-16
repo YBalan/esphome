@@ -17,7 +17,7 @@ The review step in `SKILL.md` starts here and ends by rewriting this file.
 Passing: `jbdbms_v2/jbdbms_v2.yaml` (with the OLED change), `jkbms_v2/jkbms_v2.yaml`,
 `grid-meter/grid-meter-device.yaml`, `electrolux-boiler/electrolux-boiler.yaml`,
 `electrolux-boiler-lcd/electrolux-boiler-LCD.yaml`, `wc-lights/wc-lights.yaml`,
-`ai-helper/ai-helper.yaml`, `ai-helper/semaphore-device.yaml`,
+`ai-helper/ai-helper-device.yaml`, `ai-helper/semaphore-device.yaml`,
 `garage/charger/garage-charger-esp32-device.yaml`, `garage/generator/garage-generator.yaml`
 (also compiles after the `servo.write`/`mqtt.publish` fix, see "Fixed"),
 `RS232/logicpower/logicpower-{pip8048,powermanager,protocol-test,ups-device}.yaml`.

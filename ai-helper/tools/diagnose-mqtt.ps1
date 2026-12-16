@@ -1,6 +1,6 @@
 <#
 Checks the whole chain on the machine that runs the agents (the WorkSpace) and says where it breaks. Double-click
-diagnose-remote.bat (macOS/Linux: ./diagnose-remote.sh). It sends a Reasoning / Idle test to the semaphore (the light moves
+diagnose-mqtt.bat (macOS/Linux: pwsh -NoProfile -File diagnose-mqtt.ps1). It sends a Reasoning / Idle test to the semaphore (the light moves
 for 3 seconds). Changes nothing except that test. Windows PowerShell 5.1 or PowerShell 7 (any OS); keep this file ASCII.
 
   A. settings   AI_HELPER_TRANSPORT, the MQTT settings file
@@ -58,19 +58,19 @@ $tUser = if ($onWindows) { [string][Environment]::GetEnvironmentVariable('AI_HEL
 $effective = if (Get-Command Get-AiHelperTransport -ErrorAction SilentlyContinue) { Get-AiHelperTransport } else { '' }
 Write-Host "  AI_HELPER_TRANSPORT: process='$tProc' stored-for-user='$tUser' in effect='$effective'"
 if ($effective -eq 'mqtt') { Ok 'transport is mqtt' }
-else { Bad 'the transport is not "mqtt": run install-remote.bat (macOS/Linux: install-remote.sh)' }
+else { Bad 'the transport is not "mqtt": run install-mqtt' }
 $mqttFile = if ($env:AI_HELPER_MQTT_CONFIG) { $env:AI_HELPER_MQTT_CONFIG } else { Join-Path (Join-Path $homeDir '.ai-helper') 'mqtt.json' }
 if (Test-Path $mqttFile) {
   try { $c = Get-Content -Raw $mqttFile | ConvertFrom-Json; Ok "mqtt.json: broker $($c.host), user $($c.username), base $($c.base)" } catch { Bad "mqtt.json is not valid JSON: $mqttFile" }
-} else { Bad "no MQTT settings file ($mqttFile): run install-remote.bat" }
+} else { Bad "no MQTT settings file ($mqttFile): run install-mqtt" }
 
 Write-Host ''; Write-Host 'B. Hooks'
 foreach ($f in $(if ($agent -eq 'claude') { @('ai-helper-status-sync.ps1', 'ai-helper-usage-sync.ps1', 'ai-helper-usb.ps1') } else { @('ai-helper-status-sync.ps1', 'ai-helper-usb.ps1') })) {
-  if (Test-Path (Join-Path $hookDir $f)) { Ok "installed: $f" } else { Bad "missing: $(Join-Path $hookDir $f) (run install-remote.bat)" }
+  if (Test-Path (Join-Path $hookDir $f)) { Ok "installed: $f" } else { Bad "missing: $(Join-Path $hookDir $f) (run install-mqtt)" }
 }
 if ((Test-Path $installedHelper) -and (Test-Path $helper) -and $helper -ne $installedHelper) {
   $h1 = (Get-FileHash $helper -Algorithm SHA256).Hash; $h2 = (Get-FileHash $installedHelper -Algorithm SHA256).Hash
-  if ($h1 -ne $h2) { Bad 'the installed hook scripts are OLDER than this package: run install-remote.bat again (it updates them), then restart Claude Code' }
+  if ($h1 -ne $h2) { Bad 'the installed hook scripts are OLDER than this package: run install-mqtt again (it updates them), then restart Claude Code' }
   else { Ok 'installed hook scripts match this package' }
 }
 # the hook definition of the agent: Claude Code's settings.json, or Copilot's hooks/ai-helper.json
@@ -80,10 +80,10 @@ if (Test-Path $settingsPath) {
     $st = Get-Content -Raw -Encoding UTF8 $settingsPath | ConvertFrom-Json
     $events = @()
     if ($st.hooks) { foreach ($p in $st.hooks.PSObject.Properties) { if ((($p.Value | ConvertTo-Json -Depth 10) -match 'ai-helper-status-sync')) { $events += $p.Name } } }
-    if ($events.Count -gt 0) { Ok ("$(Split-Path -Leaf $settingsPath) has AI Helper hooks for: " + ($events -join ', ')) } else { Bad "$(Split-Path -Leaf $settingsPath) has no AI Helper hooks: run install-remote.bat" }
+    if ($events.Count -gt 0) { Ok ("$(Split-Path -Leaf $settingsPath) has AI Helper hooks for: " + ($events -join ', ')) } else { Bad "$(Split-Path -Leaf $settingsPath) has no AI Helper hooks: run install-mqtt" }
     if ($st.PSObject.Properties['disableAllHooks'] -and $st.disableAllHooks) { Bad 'settings.json has "disableAllHooks": true' }
   } catch { Bad "settings.json is not valid JSON: $($_.Exception.Message)" }
-} else { Bad "no hook definition at $settingsPath (run install-remote.bat)" }
+} else { Bad "no hook definition at $settingsPath (run install-mqtt)" }
 if ($haveClaude -and $haveCopilot) {
   # both agents have hooks: the other one is only checked for presence
   foreach ($f in 'ai-helper-status-sync.ps1', 'ai-helper-usb.ps1') {
@@ -116,7 +116,7 @@ if (Test-Path $helper) {
     if ($dev.state -eq 'online') { Ok 'the semaphore is ONLINE under this topic base' }
     elseif ($dev.state -eq 'offline') { Bad 'the semaphore is OFFLINE (no power or no WiFi)' }
     else { Warn "cannot confirm that the semaphore is online ($($dev.detail))" }
-  } else { Bad 'the MQTT settings could not be read (on Windows the password is encrypted per user: install-remote must run as the same user)' }
+  } else { Bad 'the MQTT settings could not be read (on Windows the password is encrypted per user: install-mqtt must run as the same user)' }
 }
 
 # What the log said before the probes below add their own lines (part E shows only that: real runs by the agent).

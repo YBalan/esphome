@@ -1,11 +1,12 @@
 <#
-Flashes the remote semaphore (semaphore-remote-device.yaml) from a PC that has the board plugged in by USB.
-Do not run this file directly: double-click flash-remote.bat.
+Flashes the remote semaphore (semaphore-mqtt-device.yaml) from a PC that has the board plugged in by USB.
+Run it from VS Code (task "AI Helper: flash MQTT semaphore") or: powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper/tools/flash-mqtt.ps1
 
 What it does, so you do not have to:
-  1. finds Python and installs ESPHome for your user if it is missing (pip install --user esphome)
+  1. finds Python and installs ESPHome for your user if it is missing (pip install --user esphome); an ESPHome older than
+     2026.11 is upgraded after asking, because the firmware's MQTT/TLS settings need 2026.11
   2. asks for the broker address and the DEVICE user name and password, makes up the secret topic base and a password
-     for firmware updates over WiFi, and writes them into secrets.yaml next to this file (git-ignored; other entries of
+     for firmware updates over WiFi, and writes them into ai-helper/secrets.yaml (git-ignored; other entries of
      an existing file are kept). Run again: it offers to keep what is there, and a topic base that exists is never changed.
   3. builds the firmware (the first build downloads the toolchain, 10-20 minutes; later ones take a minute) and
      flashes the board on its COM port
@@ -25,9 +26,10 @@ param(
 # 'Continue', not 'Stop': in Windows PowerShell 5.1 any stderr line of a native program (python's "No module named
 # esphome", pip warnings) becomes a terminating error under 'Stop'. Every command below is checked by its exit code.
 $ErrorActionPreference = 'Continue'
-Set-Location $PSScriptRoot
-$secretsFile = Join-Path $PSScriptRoot 'secrets.yaml'
-$yaml = 'semaphore-remote-device.yaml'
+$root = Split-Path -Parent $PSScriptRoot          # ai-helper/: the YAML files and secrets.yaml live here, ESPHome runs from here
+Set-Location $root
+$secretsFile = Join-Path $root 'secrets.yaml'
+$yaml = 'semaphore-mqtt-device.yaml'
 
 function Stop-Here([string]$message) { Write-Host ''; Write-Host "STOP: $message" -ForegroundColor Red; exit 1 }
 
@@ -36,24 +38,56 @@ $py = @()
 if ($Python) { $py = @($Python) }
 elseif (Get-Command py -ErrorAction SilentlyContinue) { $py = @('py', '-3') }
 elseif (Get-Command python -ErrorAction SilentlyContinue) { $py = @('python') }
-else { Stop-Here "Python is not installed. Install it (https://www.python.org/downloads/ - tick 'Add python.exe to PATH', or run: winget install Python.Python.3.13), then double-click flash-remote.bat again." }
+else { Stop-Here "Python is not installed. Install it (https://www.python.org/downloads/ - tick 'Add python.exe to PATH', or run: winget install Python.Python.3.13), then run flash-mqtt again." }
 $pyArgs = @($py | Select-Object -Skip 1)
 & $py[0] @pyArgs -c "import sys; sys.exit(0 if sys.version_info >= (3,12) else 1)" 2>&1 | Out-Null
-if ($LASTEXITCODE -ne 0) { Stop-Here 'Python 3.12 or newer is needed (ESPHome requires it). Install it (https://www.python.org/downloads/ or: winget install Python.Python.3.13), then double-click flash-remote.bat again.' }
+if ($LASTEXITCODE -ne 0) { Stop-Here 'Python 3.12 or newer is needed (ESPHome requires it). Install it (https://www.python.org/downloads/ or: winget install Python.Python.3.13), then run flash-mqtt again.' }
 
-& $py[0] @pyArgs -m esphome version 2>&1 | Out-Null
-if ($LASTEXITCODE -ne 0) {
-  Write-Host 'Installing ESPHome (one time, a few minutes) ...'
+# The MQTT settings of the firmware (verify_ssl: TLS checked against ESP-IDF's certificate bundle) need ESPHome 2026.11 or newer;
+# an older one stops at "[verify_ssl] is an invalid option for [mqtt]". See ai-helper-mqtt.yaml.
+$minEsphome = [version]'2026.11.0'
+
+# "Version: 2026.12.0" (also 2026.12.0b3, 2026.12.0-dev): the first three numbers; $null when ESPHome does not start.
+function Get-EsphomeVersion {
+  $text = (& $py[0] @pyArgs -m esphome version 2>&1 | Out-String)
+  if ($text -match 'Version:\s*(\d+)\.(\d+)\.(\d+)') { return [version]('{0}.{1}.{2}' -f $Matches[1], $Matches[2], $Matches[3]) }
+  return $null
+}
+
+# pip install (or upgrade) ESPHome for this user; $true when pip succeeded. pip's output goes to the console with Out-Host:
+# anything else a function writes to the pipeline becomes part of its return value, and a non-empty array is always "true".
+function Install-Esphome {
   # --user installs for your account only (no admin rights); inside a virtual environment that option is not allowed
   $inVenv = (& $py[0] @pyArgs -c "import sys; print(int(sys.prefix != sys.base_prefix))" 2>&1 | Out-String).Trim() -eq '1'
   $pipArgs = @('-m', 'pip', 'install', '--upgrade', 'esphome')
   if (-not $inVenv) { $pipArgs = @('-m', 'pip', 'install', '--user', '--upgrade', 'esphome') }
-  & $py[0] @pyArgs @pipArgs
-  if ($LASTEXITCODE -ne 0) { Stop-Here 'pip could not install ESPHome (see the messages above).' }
-  & $py[0] @pyArgs -m esphome version 2>&1 | Out-Null
-  if ($LASTEXITCODE -ne 0) { Stop-Here 'ESPHome was installed but Python cannot start it. Close this window and run flash-remote.bat again.' }
+  & $py[0] @pyArgs @pipArgs | Out-Host
+  return ($LASTEXITCODE -eq 0)
 }
-Write-Host ('ESPHome ' + ((& $py[0] @pyArgs -m esphome version 2>&1) -join ' '))
+
+$esphomeVersion = Get-EsphomeVersion
+if (-not $esphomeVersion) {
+  Write-Host 'Installing ESPHome (one time, a few minutes) ...'
+  if (-not (Install-Esphome)) { Stop-Here 'pip could not install ESPHome (see the messages above).' }
+  $esphomeVersion = Get-EsphomeVersion
+  if (-not $esphomeVersion) { Stop-Here 'ESPHome was installed but Python cannot start it. Close this window and run flash-mqtt again.' }
+}
+if ($esphomeVersion -lt $minEsphome) {
+  Write-Host ''
+  Write-Host "ESPHome $esphomeVersion is installed, but this firmware needs $minEsphome or newer (older versions cannot check the broker's TLS certificate)." -ForegroundColor Yellow
+  Write-Host 'Upgrading replaces ESPHome for your user account, so your other ESPHome projects will use the new version too.'
+  $answer = Read-Host 'Upgrade ESPHome now? [Y/n]'
+  if ($answer -ne '' -and $answer -notmatch '^[Yy]') {
+    Stop-Here "ESPHome $minEsphome or newer is needed. Run  python -m pip install --upgrade esphome  (or use a virtual environment), then run flash-mqtt again."
+  }
+  Write-Host 'Upgrading ESPHome (a few minutes) ...'
+  if (-not (Install-Esphome)) { Stop-Here 'pip could not upgrade ESPHome (see the messages above).' }
+  $esphomeVersion = Get-EsphomeVersion
+  if (-not $esphomeVersion -or $esphomeVersion -lt $minEsphome) {
+    Stop-Here "ESPHome is still older than $minEsphome after the upgrade (found: $esphomeVersion). Close this window, open a new one and run flash-mqtt again."
+  }
+}
+Write-Host "ESPHome $esphomeVersion"
 
 # ---- 2. secrets.yaml -----------------------------------------------------------------------------------------
 # Value of a top-level "name: value" line of secrets.yaml: single-quoted ('' is a quote), double-quoted or plain, with an
@@ -88,7 +122,7 @@ function Set-Secrets([System.Collections.Specialized.OrderedDictionary]$values) 
     $lines.AddRange([string[]]@($existing -split '\r?\n'))
     if ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq '') { $lines.RemoveAt($lines.Count - 1) }
   } else {
-    $lines.Add("# Written by flash-remote.ps1. Git-ignored. Holds the DEVICE's broker password: do not share this file.")
+    $lines.Add("# Written by flash-mqtt.ps1. Git-ignored. Holds the DEVICE's broker password: do not share this file.")
   }
   foreach ($k in $values.Keys) {
     $entry = '{0}: {1}' -f $k, (ConvertTo-YamlText ([string]$values[$k]))
@@ -101,7 +135,7 @@ function Set-Secrets([System.Collections.Specialized.OrderedDictionary]$values) 
 
 # Logs in to the broker with these details; returns $null when it works, else a message. Run BEFORE secrets.yaml is
 # written and before the long build, so a mistyped address is caught in seconds, not after the flash.
-. (Join-Path $PSScriptRoot 'claude-hooks\ai-helper-usb.ps1')
+. (Join-Path $PSScriptRoot 'claude-hooks/ai-helper-usb.ps1')
 function Test-BrokerLogin([string]$brokerHost, [string]$user, [string]$pass) {
   Write-Host "Checking the login at $brokerHost ..."
   $cfg = @{ host = $brokerHost; wss = $false; port = 8883; path = '/mqtt'; username = $user; password = $pass; base = 'x/check' }
@@ -126,7 +160,7 @@ if ($oldHost -and $oldHost -notmatch 'x{4,}|change-me' -and $oldBase -and $oldBa
     if ($problem) { Write-Host "These details do not work ($problem). Please enter them again." -ForegroundColor Yellow; $keep = $false }
   }
 }
-# Firmware updates over WiFi need a password (see semaphore-remote-device.yaml): make one if the file has none yet.
+# Firmware updates over WiFi need a password (see semaphore-mqtt-device.yaml): make one if the file has none yet.
 if ($keep -and (-not $oldOta -or $oldOta -match 'change-me')) {
   $oldOta = New-RandomText 24
   Set-Secrets ([ordered]@{ ota_password = $oldOta })
@@ -145,7 +179,7 @@ if (-not $keep) {
   if ($plain -match '[\r\n]') { Stop-Here 'The password must be on one line.' }
 
   $problem = Test-BrokerLogin $Broker $Username $plain
-  if ($problem) { Stop-Here "Cannot log in to the broker: $problem. Check the address (copy it exactly from the EMQX page), the user name and the password, then run flash-remote.bat again. Nothing was changed." }
+  if ($problem) { Stop-Here "Cannot log in to the broker: $problem. Check the address (copy it exactly from the EMQX page), the user name and the password, then run flash-mqtt again. Nothing was changed." }
   Write-Host 'Broker login works.'
 
   # The topic base is part of the access control and is already in the hooks installs: keep an existing one when only
@@ -191,13 +225,13 @@ if (-not $CompileOnly) {
 # ---- 4. what to do next --------------------------------------------------------------------------------------
 Write-Host ''
 Write-Host '=============================================================='
-Write-Host $(if ($CompileOnly) { 'Build finished (compile only, nothing flashed). For the real thing: double-click flash-remote.bat.' } else { 'The semaphore is flashed.' })
+Write-Host $(if ($CompileOnly) { 'Build finished (compile only, nothing flashed). For the real thing: run flash-mqtt again without -CompileOnly.' } else { 'The semaphore is flashed.' })
 if (-not $CompileOnly) {
   Write-Host 'NEXT 1: if the semaphore is not on your WiFi yet, connect it (guide, step 3): on your phone join the network'
   Write-Host '        AP-AI-Sem-USB (password: password), pick your own 2.4 GHz WiFi on the page that opens and enter its password.'
-  Write-Host 'NEXT 2: on the machine that runs your coding agents (the WorkSpace) run install-remote.bat.'
+  Write-Host 'NEXT 2: on the machine that runs your coding agents (the WorkSpace) run install-mqtt.'
 }
-Write-Host 'install-remote.bat asks for:'
+Write-Host 'install-mqtt asks for:'
 Write-Host "  broker address : $(Read-Secret 'mqtt_broker')"
 Write-Host '  user / password: the HOOKS user you created on the broker (not the device one)'
 Write-Host "  topic base     : $oldBase"

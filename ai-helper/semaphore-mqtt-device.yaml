@@ -1,12 +1,14 @@
 # AI Helper semaphore (ESP32-C3) that ALSO takes its commands from an MQTT broker, so coding agents on another
 # machine (an AWS WorkSpace, a remote box) can drive it. It is semaphore-usb-device.yaml unchanged (USB COM port,
-# web page, Home Assistant, OTA all keep working) plus the MQTT channel of ai-helper-remote.yaml. The board needs
+# web page, Home Assistant, OTA all keep working) plus the MQTT channel of ai-helper-mqtt.yaml. The board needs
 # WiFi with internet access, but no PC: any USB charger powers it.
 #
-# Setup, once - the step-by-step guide is remote/README.md. In short: create a broker with two users, double-click
-# flash-remote.bat (installs ESPHome if needed, asks for the broker, writes the git-ignored secrets.yaml, flashes the board
-# over USB), then run install-remote.bat on the machine that runs the agents. By hand instead of flash-remote.bat: copy
-# secrets.example.yaml to secrets.yaml, fill it in and run  python -m esphome run semaphore-remote-device.yaml
+# Setup, once - the step-by-step guide is mqtt/README.md. In short: create a broker with two users, run
+# tools/flash-mqtt.ps1 (VS Code task "AI Helper: flash MQTT semaphore": installs ESPHome if needed, asks for the broker,
+# writes the git-ignored secrets.yaml, flashes the board over USB), then run install-mqtt (tools/install-mqtt.ps1, or
+# install-mqtt.bat / .command from the zip) on the machine that runs the agents. By hand instead of flash-mqtt.ps1: copy
+# secrets.example.yaml to secrets.yaml, fill it in and run  python -m esphome run semaphore-mqtt-device.yaml
+# (ESPHome 2026.11 or newer: older versions reject the TLS settings; flash-mqtt.ps1 upgrades it after asking)
 # WiFi: if the board is not on a network yet, join its AP "${ap_ssid}" (password "${ap_password}") and enter the network
 # in the captive portal; the credentials stay in flash across updates.
 substitutions:
@@ -14,10 +16,10 @@ substitutions:
 
 packages:
   usb_device: !include semaphore-usb-device.yaml
-  remote: !include ai-helper-remote.yaml
+  mqtt_channel: !include ai-helper-mqtt.yaml
 
 # Without a password anyone on the same WiFi can push firmware to an ESPHome device, and this build keeps the broker
-# password in flash. So updates over WiFi need ota_password (flash-remote.bat generates it into secrets.yaml); flashing
+# password in flash. So updates over WiFi need ota_password (flash-mqtt.ps1 generates it into secrets.yaml); flashing
 # over USB never asks for it. The USB-only build (semaphore-usb-device.yaml) is unchanged. A board flashed before this
 # setting existed takes the password with its next USB flash.
 ota:

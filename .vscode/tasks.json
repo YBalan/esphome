@@ -3,16 +3,24 @@
   "tasks": [
     {
       "label": "AI Helper: install Claude hooks",
-      "detail": "Copies ai-helper/claude-hooks to ~/.claude/hooks/ai-helper and merges settings-hooks.json into ~/.claude/settings.json (backs up what it changes, safe to repeat). Restart Claude sessions afterwards.",
+      "detail": "Copies ai-helper/tools/claude-hooks to ~/.claude/hooks/ai-helper and merges settings-hooks.json into ~/.claude/settings.json (backs up what it changes, safe to repeat). Devin reads the same hooks. Restart the agent sessions afterwards.",
       "type": "process",
-      "command": "powershell.exe",
+      "command": "pwsh",
       "args": [
         "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
         "-File",
-        "${workspaceFolder}/ai-helper/claude-hooks/install.ps1"
+        "${workspaceFolder}/ai-helper/tools/claude-hooks/install.ps1"
       ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/claude-hooks/install.ps1"
+        ]
+      },
       "problemMatcher": [],
       "presentation": {
         "reveal": "always",
@@ -22,17 +30,26 @@
     },
     {
       "label": "AI Helper: check Claude hooks (no changes)",
-      "detail": "Reports whether ~/.claude matches ai-helper/claude-hooks. Changes nothing; the task fails (exit 1) when they differ.",
+      "detail": "Reports whether ~/.claude matches ai-helper/tools/claude-hooks. Changes nothing; the task fails (exit 1) when they differ.",
       "type": "process",
-      "command": "powershell.exe",
+      "command": "pwsh",
       "args": [
         "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
         "-File",
-        "${workspaceFolder}/ai-helper/claude-hooks/install.ps1",
+        "${workspaceFolder}/ai-helper/tools/claude-hooks/install.ps1",
         "-Check"
       ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/claude-hooks/install.ps1",
+          "-Check"
+        ]
+      },
       "problemMatcher": [],
       "presentation": {
         "reveal": "always",
@@ -42,50 +59,24 @@
     },
     {
       "label": "AI Helper: install Copilot hooks",
-      "detail": "Copies ai-helper/copilot-hooks (plus the shared status script) to ~/.copilot/hooks (backs up what it changes, safe to repeat). Restart Copilot sessions afterwards.",
+      "detail": "Copies ai-helper/tools/copilot-hooks (plus the shared status script) to ~/.copilot/hooks (backs up what it changes, safe to repeat). Restart Copilot sessions afterwards.",
       "type": "process",
-      "command": "powershell.exe",
+      "command": "pwsh",
       "args": [
         "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
         "-File",
-        "${workspaceFolder}/ai-helper/copilot-hooks/install.ps1"
+        "${workspaceFolder}/ai-helper/tools/copilot-hooks/install.ps1"
       ],
-      "problemMatcher": [],
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated",
-        "clear": true
-      }
-    },
-    {
-      "label": "AI Helper: zip USB-only installer",
-      "detail": "Builds ai-helper/dist/ai-helper-usb-only.zip: install-usb-only.bat plus the Claude, Copilot and Codex hook files. Copy it to another PC, extract it and double-click the .bat (COM port only, no VS Code or git needed there).",
-      "type": "process",
-      "command": "powershell.exe",
-      "args": [
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        "${workspaceFolder}/ai-helper/tools/make-usb-installer-zip.ps1"
-      ],
-      "problemMatcher": [],
-      "presentation": {
-        "reveal": "always",
-        "panel": "dedicated",
-        "clear": true
-      }
-    },
-    {
-      "label": "AI Helper: zip Mac USB installer",
-      "detail": "Builds ai-helper/dist/ai-helper-usb-mac.zip: install.command with the macOS hook script (Claude, Copilot, Codex). Copy it to a Mac, unzip it and run 'bash install.command' in Terminal (USB semaphore only).",
-      "type": "process",
-      "command": "python",
-      "args": [
-        "${workspaceFolder}/ai-helper/tools/make-mac-installer-zip.py"
-      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/copilot-hooks/install.ps1"
+        ]
+      },
       "problemMatcher": [],
       "presentation": {
         "reveal": "always",
@@ -95,17 +86,26 @@
     },
     {
       "label": "AI Helper: check Copilot hooks (no changes)",
-      "detail": "Reports whether ~/.copilot matches ai-helper/copilot-hooks. Changes nothing; the task fails (exit 1) when they differ.",
+      "detail": "Reports whether ~/.copilot matches ai-helper/tools/copilot-hooks. Changes nothing; the task fails (exit 1) when they differ.",
       "type": "process",
-      "command": "powershell.exe",
+      "command": "pwsh",
       "args": [
         "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
         "-File",
-        "${workspaceFolder}/ai-helper/copilot-hooks/install.ps1",
+        "${workspaceFolder}/ai-helper/tools/copilot-hooks/install.ps1",
         "-Check"
       ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/copilot-hooks/install.ps1",
+          "-Check"
+        ]
+      },
       "problemMatcher": [],
       "presentation": {
         "reveal": "always",
@@ -115,16 +115,24 @@
     },
     {
       "label": "AI Helper: install Codex hooks",
-      "detail": "Copies ai-helper/codex-hooks (plus the shared status script) to ~/.codex/hooks and merges the hooks into ~/.codex/hooks.json (keeps your own hooks, backs up what it changes, safe to repeat). Afterwards run /hooks in Codex to trust the hooks and restart Codex sessions.",
+      "detail": "Copies ai-helper/tools/codex-hooks (plus the shared status script) to ~/.codex/hooks and merges the hooks into ~/.codex/hooks.json (keeps your own hooks, backs up what it changes, safe to repeat). Afterwards run /hooks in Codex to trust the hooks and restart Codex sessions.",
       "type": "process",
-      "command": "powershell.exe",
+      "command": "pwsh",
       "args": [
         "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
         "-File",
-        "${workspaceFolder}/ai-helper/codex-hooks/install.ps1"
+        "${workspaceFolder}/ai-helper/tools/codex-hooks/install.ps1"
       ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/codex-hooks/install.ps1"
+        ]
+      },
       "problemMatcher": [],
       "presentation": {
         "reveal": "always",
@@ -134,17 +142,219 @@
     },
     {
       "label": "AI Helper: check Codex hooks (no changes)",
-      "detail": "Reports whether ~/.codex matches ai-helper/codex-hooks. Changes nothing; the task fails (exit 1) when they differ.",
+      "detail": "Reports whether ~/.codex matches ai-helper/tools/codex-hooks. Changes nothing; the task fails (exit 1) when they differ.",
       "type": "process",
-      "command": "powershell.exe",
+      "command": "pwsh",
       "args": [
         "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
         "-File",
-        "${workspaceFolder}/ai-helper/codex-hooks/install.ps1",
+        "${workspaceFolder}/ai-helper/tools/codex-hooks/install.ps1",
         "-Check"
       ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/codex-hooks/install.ps1",
+          "-Check"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "AI Helper: check hooks consistency",
+      "detail": "Static check of the Claude (and Devin), Copilot and Codex hook definitions: same modes for the same events, no hard-coded shell, a powershell and a bash command for every Copilot hook, ASCII scripts. Run it after touching any hook file; the task fails (exit 1) on a mismatch.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/check-hooks.ps1"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/check-hooks.ps1"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "AI Helper: install USB hooks (semaphore on this PC)",
+      "detail": "Installs the Claude Code and Copilot hooks (add 'codex' to the arguments for Codex) and selects the USB transport, then pings the board. Same as install-usb in the zips.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/install-usb.ps1"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/install-usb.ps1"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "AI Helper: install MQTT hooks (semaphore elsewhere)",
+      "detail": "Asks for the MQTT broker, the publish-only user and the topic base, installs the hooks, selects the mqtt transport and tests it. Same as install-mqtt in the zips. Guide: ai-helper/mqtt/README.md.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/install-mqtt.ps1"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/install-mqtt.ps1"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "AI Helper: diagnose MQTT",
+      "detail": "Checks the MQTT settings, the installed hooks, the broker and the semaphore, runs a Reasoning / Idle test and says where the chain breaks.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/diagnose-mqtt.ps1"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/diagnose-mqtt.ps1"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "AI Helper: set semaphore to Idle",
+      "detail": "Sends Idle through the installed hook script (the transport you selected): use it after Ctrl+C in an agent, which runs no hook.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/set-idle.ps1"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/set-idle.ps1"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "AI Helper: flash MQTT semaphore",
+      "detail": "Installs ESPHome if needed, asks for the broker details, writes ai-helper/secrets.yaml and builds + flashes semaphore-mqtt-device.yaml onto the ESP32-C3 plugged into this PC (Windows). Guide: ai-helper/mqtt/README.md.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/flash-mqtt.ps1"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/flash-mqtt.ps1"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "AI Helper: build install zips (win, mac, linux)",
+      "detail": "Builds ai-helper/dist/ai-helper-win.zip, ai-helper-mac.zip and ai-helper-linux.zip: install-usb, install-mqtt, diagnose-mqtt and set-idle plus the Claude/Copilot/Codex hook files. Copy the one for the other computer, extract it and follow its README.txt (no VS Code or git needed there).",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/make-installer-zips.ps1"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/make-installer-zips.ps1"
+        ]
+      },
       "problemMatcher": [],
       "presentation": {
         "reveal": "always",

@@ -1,15 +1,15 @@
 # Remote command channel for the semaphore: the device subscribes to an MQTT broker over TLS, so coding agents that run
 # on ANOTHER machine (an AWS WorkSpace, a remote dev box, a container) can drive it without any USB cable, VPN or
-# open port. The hooks side is the "mqtt" transport of claude-hooks/ai-helper-usb.ps1 (AI_HELPER_TRANSPORT=mqtt).
+# open port. The hooks side is the "mqtt" transport of tools/claude-hooks/ai-helper-usb.ps1 (AI_HELPER_TRANSPORT=mqtt).
 #
-# Use it through semaphore-remote-device.yaml (the USB device plus this package). It needs these ids from the other
+# Use it through semaphore-mqtt-device.yaml (the USB device plus this package). It needs these ids from the other
 # packages: sem_ai_status_select, sem_usage_remaining, sem_usage_source (ai-helper-semaphore.yaml) and
 # usb_activity_blink (ai-helper-usb-serial.yaml, the board's LED that flashes on every command).
 #
 # Topics (<base> is the secret mqtt_base, e.g. ai-helper/3f9a1c...; one per user/device):
 #   <base>/status   idle | reasoning | done | need_user_action | allow_action     (retained, QoS 1)
 #   <base>/usage    0-100                                                         (retained, QoS 1)
-#   <base>/source   text, up to 32 characters                                     (retained, QoS 1)
+#   <base>/source   text, up to 32 bytes of UTF-8 (hooks cut longer text)         (retained, QoS 1)
 #   <base>/device/status   online | offline    published by this device (birth / last will)
 # Retained, so the light shows the last state after a reboot or a WiFi drop. Every payload is validated like a line of
 # the USB protocol; anything else is logged and dropped, so the broker can never make the device do more than that.
@@ -24,6 +24,13 @@
 # Needs in secrets.yaml (see secrets.example.yaml): mqtt_broker, mqtt_username, mqtt_password, mqtt_base.
 # The broker certificate is verified against ESP-IDF's certificate bundle (no certificate to paste for EMQX Cloud,
 # a Let's Encrypt broker, your own Mosquitto, ...).
+
+# `verify_ssl` below (TLS checked against ESP-IDF's certificate bundle) exists from ESPHome 2026.11. Older versions reject
+# the option, and on them a broker connection without a certificate_authority is plain TCP, so the build is refused here
+# instead of leaving the broker password unencrypted. tools/flash-mqtt.ps1 checks the version and offers to upgrade.
+esphome:
+  min_version: "2026.11.0"
+
 mqtt:
   id: mqtt_client
   broker: !secret mqtt_broker
@@ -113,6 +120,7 @@ mqtt:
       qos: 1
       then:
         - lambda: |-
+            // the text entity's max_length is 32 BYTES; the hooks cut longer labels at a character boundary
             bool valid = !x.empty() && x.size() <= 32;
             // printable text of any kind (the USB text entity takes the same), no control characters
             for (char c : x) valid = valid && !std::iscntrl((unsigned char) c);

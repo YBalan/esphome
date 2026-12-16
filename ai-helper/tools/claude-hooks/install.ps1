@@ -3,7 +3,7 @@ Installs the AI Helper Claude Code hooks at USER level (every repo + the desktop
 
   Windows:        powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1           install / update
                   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Check    report differences only (exit 1 = not in sync)
-  macOS / Linux:  pwsh -NoProfile -File install.ps1 [-Check]       (PowerShell 7: macOS 'brew install powershell')
+  macOS / Linux:  pwsh -NoProfile -File install.ps1 [-Check]       (PowerShell 7: macOS 'brew install --cask powershell')
 
 What it does:
   1. copies the scripts + README that sit next to this file to <ClaudeDir>\hooks\ai-helper\

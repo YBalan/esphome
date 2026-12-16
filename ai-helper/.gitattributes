@@ -1,4 +1,0 @@
-*.bat text eol=crlf
-*.sh text eol=lf
-*.command text eol=lf
-mac-hooks/*.py text eol=lf

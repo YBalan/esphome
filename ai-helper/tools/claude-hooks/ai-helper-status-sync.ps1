@@ -9,7 +9,7 @@ param(
 
   [switch]$DryRun,
 
-  # Send even when the cached state says the status was already delivered (set-idle.bat uses it: the device may
+  # Send even when the cached state says the status was already delivered (set-idle uses it: the device may
   # have been changed by hand or by its Done timer since).
   [switch]$Force
 )

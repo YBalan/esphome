@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{{SCRIPT}}\" -Mode idle",
+            "command": "{{POWERSHELL}} -File \"{{SCRIPT}}\" -Mode idle",
             "timeout": 10
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{{SCRIPT}}\" -Mode reasoning",
+            "command": "{{POWERSHELL}} -File \"{{SCRIPT}}\" -Mode reasoning",
             "timeout": 10
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{{SCRIPT}}\" -Mode reasoning",
+            "command": "{{POWERSHELL}} -File \"{{SCRIPT}}\" -Mode reasoning",
             "timeout": 10
           }
         ]
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{{SCRIPT}}\" -Mode allow_action",
+            "command": "{{POWERSHELL}} -File \"{{SCRIPT}}\" -Mode allow_action",
             "timeout": 10
           }
         ]
@@ -50,7 +50,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{{SCRIPT}}\" -Mode classify-stop",
+            "command": "{{POWERSHELL}} -File \"{{SCRIPT}}\" -Mode classify-stop",
             "timeout": 10
           }
         ]
@@ -61,7 +61,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{{SCRIPT}}\" -Mode idle",
+            "command": "{{POWERSHELL}} -File \"{{SCRIPT}}\" -Mode idle",
             "timeout": 3
           }
         ]
@@ -72,7 +72,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{{SCRIPT}}\" -Mode idle",
+            "command": "{{POWERSHELL}} -File \"{{SCRIPT}}\" -Mode idle",
             "timeout": 3
           }
         ]
