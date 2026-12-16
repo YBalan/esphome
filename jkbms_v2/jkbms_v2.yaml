@@ -30,45 +30,50 @@ substitutions:
   # "BMS Charging Active" detection: turns on when current >= threshold, turns off
   # only after current stays below the threshold for the whole off delay.
   charging_current_threshold_a: "7.0"
-  charging_off_delay_ms: "60000"  # 1 minute
+  charging_off_delay_ms: "120000"  # 2 minutes
+
+# Crash and watchdog test buttons. Each costs RAM, so they are left out of normal builds:
+# uncomment and rebuild to use them.
+# packages:
+#   test_buttons: !include test_buttons.yaml
 
 esphome:
   name: ${device_name}
   includes:
     - jkbms_v2.h
     - panic_capture.h
+    - wdt_forensics.h
   # Panic report (no serial in prod): ESPHome's own crash handler (2026.3+) stores the crash
   # site across the reboot; panic_capture.h turns it into the "BMS Last Panic" sensors.
   # Don't add -Wl,--wrap=esp_panic_handler or define __wrap_esp_panic_handler here:
   # ESPHome already does, and a second definition fails at link time.
   # Start the timer and initialize SOC limits when the system boots
   on_boot:
-    priority: -100 # Run last, when everything has already finished loading
+    # After every component (debug: is set up at -100): the diagnostics script stops timers
+    # that component setup has just started, so it must not run any earlier.
+    priority: -200
     then:
-      # Report which component the main loop was stuck in, and the saved stacks of
-      # loopTask and the Bluetooth tasks, if the last reset was a task watchdog
-      # (see esp_task_wdt_isr_user_handler in jkbms_v2.h).
+      # Read the previous boot's watchdog and panic records into RAM (recording overwrites
+      # them). apply_diagnostics publishes them, so only while "BMS Diagnostics" is on.
       - lambda: |-
-          jkbms_wdt::load_previous();
-          jkbms_wdt::refresh_tasks();
-          id(wdt_last_report).publish_state(jkbms_wdt::last_report());
-          id(wdt_loop_trace).publish_state(jkbms_wdt::loop_trace());
-          id(wdt_bt_host).publish_state(jkbms_wdt::task_traces(1, 2));
-          id(wdt_bt_hci).publish_state(jkbms_wdt::task_traces(3, 4));
-      # Report where the last panic happened (exception/abort/any watchdog): reason,
-      # crashed core, PC, backtrace addresses. See panic_capture.h for how to decode.
-      - lambda: |-
+          wdt_forensics::load_previous();
           panic_capture::load_previous();
-          id(panic_last_report).publish_state(panic_capture::summary());
-          id(panic_last_backtrace).publish_state(panic_capture::backtrace());
           if (panic_capture::summary() != "n/a") {
             ESP_LOGW("panic_capture", "Previous panic: %s", panic_capture::summary().c_str());
             ESP_LOGW("panic_capture", "Backtrace: %s", panic_capture::backtrace().c_str());
           }
+          wdt_forensics::refresh_tasks();
+          wdt_forensics::init_recorder();
+      # Start or stop the diagnostics as the "BMS Diagnostics" switch says.
+      - script.execute: apply_diagnostics
       - script.execute: init_soc_limits
       - script.execute: apply_relay_restart_behavior
       - script.execute: apply_relay_soc_rules
       - script.execute: display_timer
+      # The Bluetooth tasks don't exist yet at boot. Look them up once more, so that a task
+      # watchdog while diagnostics are off still saves their stacks.
+      - delay: 60s
+      - lambda: 'wdt_forensics::refresh_tasks();'
 
 preferences:
   # Persist restored number values soon after changes (avoids loss after reboot)
@@ -82,9 +87,8 @@ esp32:
         # This unit is an ESP32 rev3.0 (see "ESP32 Chip" in the boot log). Don't raise it:
         # an image needing a newer chip is refused by OTA ("Finishing update failed").
         minimum_chip_revision: "3.0"
-        # Main loop task stack (default 8192). Measured free was ~5 KB, so this is
-        # extra headroom for deep lambda/BLE/MQTT call chains; it is taken from heap.
-        loop_task_stack_size: 12288
+        # The main loop task stack stays at the default 8192 B: it was 12288, of which only
+        # ~3 KB were ever used ("BMS Loop Stack Free"), and it is taken from the heap.
         # Both suggested by the device itself at boot (2026.10): flash vendor driver is
         # GigaDevice, and the running bootloader already supports SRAM1 as IRAM (+40 KB).
         # sram1_as_iram needs that bootloader: don't copy it to a unit that doesn't print the hint.
@@ -99,10 +103,23 @@ esp32:
         path: ../../../../elf_archive
     sdkconfig_options:
         # Add headroom for occasional heavy loop iterations under RF/network bursts.
-        CONFIG_ESP_TASK_WDT_TIMEOUT_S: "30"        
-    
+        CONFIG_ESP_TASK_WDT_TIMEOUT_S: "30"
+        # Few WiFi buffers to save heap (defaults 10 / 32 / 32). This unit ran out of heap in
+        # the Bluetooth stack, and still got down to 1.6 KB with 6 / 16 / 16. Static RX buffers
+        # (~1.6 KB each) are allocated at start; the dynamic limits cap a traffic burst.
+        CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM: "4"
+        CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM: "8"
+        CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM: "8"
+
 ota:
   - platform: esphome
+    # The freeze recorder runs in the tick interrupt; take it out while flash is rewritten,
+    # so that a fault in it could never block the update that fixes it.
+    on_begin:
+      - lambda: 'wdt_forensics::stop_freeze_recorder();'
+    on_error:
+      - then:
+          - script.execute: apply_diagnostics
 
 # 1. Connection settings
 wifi:
@@ -129,10 +146,13 @@ captive_portal:
   #port: 80
 
 api: #For Home Assistant
-  reboot_timeout: 5min  
+  reboot_timeout: 5min
+  # Bound what API clients can hold in heap (defaults: 5 clients, 8 queued packets each).
+  max_connections: 3
+  max_send_queue: 4
 
 # MQTT configuration (fill in your broker details)
-mqtt:    
+mqtt:
   broker: ${mqtt_broker}
   username: ${mqtt_username}
   password: ${mqtt_password}
@@ -152,9 +172,13 @@ mqtt:
   # ("mqtt") and the BLE tracker's scan timeout ("Reboot request from
   # esp32_ble_tracker"). Async hands publishes to a separate task via a
   # queue; when the broker is unreachable messages are dropped, not waited on.
-  #idf_send_async: true
-  # Don't mirror every log line to MQTT: it is one more publish per line.
-  #log_topic:
+  idf_send_async: true
+  # Don't mirror every log line to MQTT: it is one more publish per line, run on the
+  # main loop. It is ON by default whenever topic_prefix is set, so it must be disabled
+  # with an empty key (a commented-out key leaves it enabled). On jbdbms_v2 a task-watchdog
+  # reset was caught blocked in log line -> MQTTClientComponent::on_log ->
+  # esp_mqtt_client_publish -> select() waiting for the broker socket (elf=02f8774d, 2026-11-20).
+  log_topic:
   keepalive: 30s
   # If you use HiveMQ Cloud (port 8883), add: certificate_authority: ...
 
@@ -168,6 +192,10 @@ logger:
       - lambda: 'panic_capture::on_log(tag, message);'
 
 # 2. Bluetooth settings
+esp32_ble:
+  # There is one BLE device (the BMS); the default reserves memory for 3 connections.
+  max_connections: 1
+
 esp32_ble_tracker:
   scan_parameters:
     active: true
@@ -191,6 +219,12 @@ jk_bms_ble:
 
 # 3.5 PERSISTED STATE (charging duration tracking)
 globals:
+  # Set when diagnostics are turned on: see the "Loop Max Time" filter.
+  - id: skip_loop_time
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
   # Accumulated seconds of the current (or, once stopped, the last) charging
   # session. Persisted so a reboot mid-charge resumes counting instead of
   # losing the elapsed time.
@@ -364,20 +398,24 @@ sensor:
     # Crash diagnostics: the device has no serial access in production, so the
     # last values in Home Assistant history before a "exception/panic" reset are
     # the only evidence. Heap/stack trends separate OOM from stack overflow.
+    # The debug component's own heap sensors are left out: they count spare IRAM that new/malloc
+    # cannot use. The "Heap Usable" sensors below are the ones to watch.
   - platform: debug
-    free:
-      name: "BMS Heap Free"
-    block:
-      name: "BMS Heap Largest Block"
-    min_free:
-      name: "BMS Heap Min Free"      # lowest free heap since boot
-    fragmentation:
-      name: "BMS Heap Fragmentation"
     loop_time:
       name: "BMS Loop Max Time"      # longest main-loop iteration per interval
+      id: loop_max_time
+      filters:
+        # The first value after a pause would cover the whole pause.
+        - lambda: |-
+            if (id(skip_loop_time)) {
+              id(skip_loop_time) = false;
+              return {};
+            }
+            return x;
 
   - platform: uptime
     name: "BMS Uptime"
+    id: diag_uptime
     entity_category: diagnostic
 
   # Unused stack of the main loop task. Low values (< ~500 B) point to a
@@ -390,6 +428,25 @@ sensor:
     accuracy_decimals: 0
     update_interval: 30s
     lambda: return (float) uxTaskGetStackHighWaterMark(nullptr);
+
+  # Heap that new/malloc can really use, and how close to the limit it has been. "Min Free" is
+  # the low since boot, so it is complete even if diagnostics were only just turned on.
+  - platform: template
+    name: "BMS Heap Usable Free"
+    id: heap_usable_free
+    entity_category: diagnostic
+    unit_of_measurement: "B"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return (float) heap_caps_get_free_size(MALLOC_CAP_DEFAULT);
+  - platform: template
+    name: "BMS Heap Usable Min Free"   # lowest since boot
+    id: heap_usable_min_free
+    entity_category: diagnostic
+    unit_of_measurement: "B"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: return (float) heap_caps_get_minimum_free_size(MALLOC_CAP_DEFAULT);
 
     # Wi-Fi signal level
   - platform: wifi_signal
@@ -566,8 +623,16 @@ interval:
   # exist once Bluetooth is up, which can be a while after boot). Must run in task
   # context, not in the interrupt. Cheap: five name lookups.
   - interval: 10s
+    id: diag_refresh_tasks
     then:
-      - lambda: 'jkbms_wdt::refresh_tasks();'
+      - lambda: 'wdt_forensics::refresh_tasks();'
+
+  # Proof that the main loop is running: the sampler in wdt_forensics.h records a loop that
+  # stops doing this, including when the watchdog interrupt never fires.
+  - interval: 1s
+    id: diag_loop_beat
+    then:
+      - lambda: 'wdt_forensics::loop_beat();'
 
   # Refresh the OLED once a second, but only while it is lit (see display block).
   - interval: 1s
@@ -606,45 +671,23 @@ button:
     id: restart_btn
     icon: "mdi:restart"
 
-    # One-off checks of the panic capture. Disabled in HA until you enable the
-    # entity; pressing one crashes and reboots the device on purpose. After the
-    # reboot "BMS Last Panic" and "BMS Last Panic Backtrace" must be filled in.
-  - platform: template
-    name: "BMS Test Panic (abort)"
-    id: test_panic_abort_btn
-    entity_category: diagnostic
-    disabled_by_default: true
-    icon: "mdi:bug-outline"
-    on_press:
-      - lambda: "abort();"
-
-  - platform: template
-    name: "BMS Test Panic (fault)"
-    id: test_panic_fault_btn
-    entity_category: diagnostic
-    disabled_by_default: true
-    icon: "mdi:bug-outline"
-    on_press:
-      - lambda: "*(volatile int *) 0 = 1;"
-
-    # Blocks the main loop for 40 s (the task watchdog fires after 30 s) to check the
-    # watchdog stack capture: after the reset "BMS Last Watchdog Backtrace" must show
-    # vTaskDelay / delay on top of a call chain from this button. The relay and the BMS
-    # polling are not serviced during the test; the device resets by itself.
-  - platform: template
-    name: "BMS Test Watchdog (block loop)"
-    id: test_wdt_block_btn
-    entity_category: diagnostic
-    disabled_by_default: true
-    icon: "mdi:bug-outline"
-    on_press:
-      - lambda: |-
-          jkbms_wdt::refresh_tasks();
-          esphome::delay(40000);
-
 # 6. CONTROL (Switches)
 # Allow turning charge/discharge on/off via MQTT
 switch:
+  # Everything diagnostic except "BMS Reset Reason": see apply_diagnostics. Off by default, to
+  # spare CPU time and network traffic.
+  - platform: template
+    name: "BMS Diagnostics"
+    id: diagnostics
+    icon: "mdi:stethoscope"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - script.execute: apply_diagnostics
+    on_turn_off:
+      - script.execute: apply_diagnostics
+
 # Power relay on pin ${relay_control_pin}
   - platform: gpio
     pin: ${relay_control_pin}
@@ -843,7 +886,8 @@ output:
 # Surfaces the last reset reason (e.g. "Task watchdog", "Brownout", "Software")
 # and free heap on boot + periodically, so reboots are diagnosable.
 debug:
-  update_interval: 30s     
+  id: debug_hub
+  update_interval: 30s
 
 # 7. DIAGNOSTICS
 text_sensor:
@@ -873,8 +917,9 @@ text_sensor:
   - platform: debug
     reset_reason:
       name: BMS Reset Reason
-  # Component the main loop was running when the task watchdog fired, with the
-  # uptime at that moment. "n/a" when the last reset was not a task watchdog.
+  # Summary of the last watchdog reset, "n/a" after any other reset. Task watchdog: the
+  # component the main loop was running and the uptime. Interrupt watchdog: which CPU
+  # stopped first, its task and the loop's component. All forms: see wdt_forensics.h.
   - platform: template
     name: "BMS Last Watchdog"
     id: wdt_last_report
@@ -902,6 +947,19 @@ text_sensor:
     id: wdt_bt_hci
     entity_category: diagnostic
     icon: "mdi:bluetooth"
+  # What each CPU ran at its last tick before a watchdog reset (task, PC and callers), from
+  # the freeze recorder; the only evidence of an interrupt watchdog that left no panic report.
+  # Decode with tools/decode_panic.py.
+  - platform: template
+    name: "BMS Last Watchdog CPU0"
+    id: wdt_cpu0
+    entity_category: diagnostic
+    icon: "mdi:chip"
+  - platform: template
+    name: "BMS Last Watchdog CPU1"
+    id: wdt_cpu1
+    entity_category: diagnostic
+    icon: "mdi:chip"
   # Where the last panic happened: reason (Fault/Abort/Task wdt/Interrupt wdt), crashed
   # core, PC, fault address and the id of the running ELF. "n/a" after a reset that was
   # not a panic.
@@ -927,6 +985,61 @@ text_sensor:
 
 # 1. Timer script (controls how long it stays lit)
 script:
+  # Applies the "BMS Diagnostics" switch. Off stops everything diagnostic except "BMS Reset
+  # Reason": no diagnostic timer or tick hook runs and nothing else is published. Run by the
+  # switch and by on_boot.
+  - id: apply_diagnostics
+    then:
+      - lambda: |-
+          // The switch also restores its state during setup; on_boot applies it afterwards.
+          if (!wdt_forensics::recorder_ready) {
+            return;
+          }
+          const bool on = id(diagnostics).state;
+          wdt_forensics::set_recording(on);
+          PollingComponent *const pollers[] = {
+              id(diag_refresh_tasks), id(diag_loop_beat),  id(debug_hub),
+              id(diag_uptime),        id(loop_stack_free), id(heap_usable_free),
+              id(heap_usable_min_free)};
+          for (PollingComponent *poller : pollers) {
+            if (on) {
+              poller->start_poller();
+            } else {
+              poller->stop_poller();
+            }
+          }
+          if (!on) {
+            id(debug_hub).disable_loop();  // it also has work in every main-loop pass
+            // "unknown" in Home Assistant rather than a value that no longer updates.
+            sensor::Sensor *const readings[] = {id(loop_max_time), id(diag_uptime), id(loop_stack_free),
+                                                id(heap_usable_free), id(heap_usable_min_free)};
+            for (sensor::Sensor *reading : readings) {
+              if (reading->has_state()) {
+                reading->publish_state(NAN);
+              }
+            }
+            return;
+          }
+          id(skip_loop_time) = true;
+          id(debug_hub).enable_loop();
+          wdt_forensics::refresh_tasks();
+          // Show values now instead of after the first interval.
+          id(diag_uptime).update();
+          id(loop_stack_free).update();
+          id(heap_usable_free).update();
+          id(heap_usable_min_free).update();
+          // The previous boot's reports, once per boot.
+          if (!id(wdt_last_report).has_state()) {
+            id(wdt_last_report).publish_state(wdt_forensics::last_report());
+            id(wdt_loop_trace).publish_state(wdt_forensics::loop_trace());
+            id(wdt_bt_host).publish_state(wdt_forensics::task_traces(1, 2));
+            id(wdt_bt_hci).publish_state(wdt_forensics::task_traces(3, 4));
+            id(wdt_cpu0).publish_state(wdt_forensics::core_trace(0));
+            id(wdt_cpu1).publish_state(wdt_forensics::core_trace(1));
+            id(panic_last_report).publish_state(panic_capture::summary());
+            id(panic_last_backtrace).publish_state(panic_capture::backtrace());
+            panic_capture::release();
+          }
   # Initialize SOC limits based on actual BMS total capacity
   # Only initializes if limits haven't been manually changed by the user
   - id: init_soc_limits

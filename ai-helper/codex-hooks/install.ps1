@@ -1,0 +1,158 @@
+<#
+Installs the AI Helper Codex hooks at USER level (Codex CLI and the Codex part of the ChatGPT desktop app).
+
+  powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1           install / update
+  powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Check    report differences only (exit 1 = not in sync)
+
+What it does:
+  1. copies ai-helper-status-sync.ps1 and ai-helper-usb.ps1 (the shared scripts of ..\claude-hooks\) and this folder's
+     README to <CodexDir>\hooks\ai-helper\
+  2. merges hooks.template.json into <CodexDir>\hooks.json. The {{SCRIPT}} placeholder becomes the absolute path of the
+     installed status script (forward slashes, so the command works whichever shell Codex uses on Windows). Hooks
+     whose command runs ai-helper-status-sync.ps1 or ai-helper-usage-sync.ps1 (from any folder) are replaced; every
+     other hook, also one that shares a group with ours, and every other key of hooks.json is kept. A missing
+     hooks.json is created. Hooks in config.toml ([hooks] tables) are never touched.
+  3. whatever it changes is first copied to <CodexDir>\backups\ai-helper-install-<time>\
+<CodexDir> is $env:CODEX_HOME when set, otherwise ~\.codex.
+Running it again when nothing differs changes nothing. An unreadable hooks.json is never touched. The usage-sync
+script is NOT installed: it reports the Claude plan.
+After installing, open Codex and run /hooks: review and trust the AI Helper hooks. Codex does not run a hook it has
+not been told to trust, and a changed hook has to be trusted again.
+Works on Windows PowerShell 5.1 (what a fresh Windows has). Keep this file ASCII.
+#>
+param(
+  [string]$CodexDir = $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }),
+  [switch]$Check
+)
+
+$ErrorActionPreference = 'Stop'
+$src          = $PSScriptRoot
+$claudeHooks  = Join-Path (Split-Path -Parent $src) 'claude-hooks'
+$scriptDir    = Join-Path $CodexDir 'hooks\ai-helper'
+$hooksPath    = Join-Path $CodexDir 'hooks.json'
+$templatePath = Join-Path $src 'hooks.template.json'
+$ownedScript  = 'ai-helper-(status|usage)-sync\.ps1'     # a hook running one of our scripts is ours, wherever it lives
+$backupDir    = Join-Path $CodexDir ('backups\ai-helper-install-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$utf8NoBom    = New-Object System.Text.UTF8Encoding($false)
+$todo         = New-Object System.Collections.Generic.List[string]
+
+function Read-Text([string]$path) { ([IO.File]::ReadAllText($path)) -replace "`r`n", "`n" }
+
+function Backup([string]$path, [string]$relative) {
+  if (-not (Test-Path $path)) { return }
+  $to = Join-Path $backupDir $relative
+  New-Item -ItemType Directory -Force -Path (Split-Path $to) | Out-Null
+  Copy-Item $path $to -Force
+}
+
+function Test-OwnedHook($hook) { return ([string]$hook.command -match $ownedScript) }
+
+function Test-Owned($group) {
+  foreach ($h in @($group.hooks)) { if (Test-OwnedHook $h) { return $true } }
+  return $false
+}
+
+# Windows PowerShell 5.1 writes ' & < > as ' & < >: valid JSON but unreadable. Undo that.
+function ConvertTo-ReadableJson($object) {
+  $json = $object | ConvertTo-Json -Depth 20
+  $json = [regex]::Replace($json, '(?<!\\)\\u0027', "'")
+  $json = [regex]::Replace($json, '(?<!\\)\\u0026', '&')
+  $json = [regex]::Replace($json, '(?<!\\)\\u003c', '<')
+  [regex]::Replace($json, '(?<!\\)\\u003e', '>')
+}
+
+# ---- 1. scripts + README -------------------------------------------------------------------------------------
+$map = @(
+  @{ from = (Join-Path $claudeHooks 'ai-helper-status-sync.ps1'); name = 'ai-helper-status-sync.ps1' },
+  @{ from = (Join-Path $claudeHooks 'ai-helper-usb.ps1');         name = 'ai-helper-usb.ps1' },
+  @{ from = (Join-Path $src 'README.md');                         name = 'README.md' }
+)
+$copy = @()
+foreach ($m in $map) {
+  if (-not (Test-Path $m.from)) { throw "Missing source file: $($m.from)" }
+  $to = Join-Path $scriptDir $m.name
+  if (-not (Test-Path $to)) { $todo.Add("add     hooks\ai-helper\$($m.name)"); $copy += $m }
+  elseif ((Read-Text $m.from).TrimEnd() -cne (Read-Text $to).TrimEnd()) { $todo.Add("update  hooks\ai-helper\$($m.name)"); $copy += $m }
+}
+
+# ---- 2. hooks.json -------------------------------------------------------------------------------------------
+$statusScript = (Join-Path $scriptDir 'ai-helper-status-sync.ps1') -replace '\\', '/'
+$templateText = (Get-Content -Raw -Encoding UTF8 $templatePath).Replace('{{SCRIPT}}', $statusScript)
+$snippet = $templateText | ConvertFrom-Json
+if (-not $snippet.hooks) { throw 'hooks.template.json has no "hooks" block' }
+
+$createFile   = -not (Test-Path $hooksPath)
+$hooksText    = $null
+if ($createFile) {
+  $hooksText = $templateText
+  $todo.Add('add     hooks.json (new file)')
+} else {
+  try { $current = (Get-Content -Raw -Encoding UTF8 $hooksPath) | ConvertFrom-Json }
+  catch { throw "$hooksPath is not valid JSON, not touching it: $($_.Exception.Message)" }
+  if ($null -eq $current) { $current = New-Object psobject }
+
+  $before = $current | ConvertTo-Json -Depth 20 -Compress
+  $merged = $before | ConvertFrom-Json                       # private copy to edit
+  if (-not $merged.PSObject.Properties['hooks'] -or $null -eq $merged.hooks) {
+    $merged | Add-Member -Force -NotePropertyName hooks -NotePropertyValue (New-Object psobject)
+  }
+
+  # replace our hooks (an event keeps its position), keep everything that is not ours: a group that holds only our
+  # hooks goes, in a group that also holds someone else's hook only ours is taken out
+  foreach ($name in @($merged.hooks.PSObject.Properties | ForEach-Object { $_.Name })) {
+    $kept = @()
+    foreach ($g in @($merged.hooks.$name)) {
+      if (-not (Test-Owned $g)) { $kept += $g; continue }
+      $rest = @(@($g.hooks) | Where-Object { -not (Test-OwnedHook $_) })
+      if ($rest.Count -gt 0) { $g.hooks = [object[]]$rest; $kept += $g }
+    }
+    if ($snippet.hooks.PSObject.Properties[$name]) { $merged.hooks.$name = [object[]]($kept + @($snippet.hooks.$name)) }
+    elseif ($kept.Count -eq 0) { $merged.hooks.PSObject.Properties.Remove($name) }
+    else { $merged.hooks.$name = [object[]]$kept }
+  }
+  foreach ($p in $snippet.hooks.PSObject.Properties) {
+    if (-not $merged.hooks.PSObject.Properties[$p.Name]) {
+      Add-Member -InputObject $merged.hooks -NotePropertyName $p.Name -NotePropertyValue ([object[]]@($p.Value))
+    }
+  }
+
+  if (($merged | ConvertTo-Json -Depth 20 -Compress) -cne $before) {
+    $todo.Add('update  hooks.json')
+    $hooksText = ConvertTo-ReadableJson $merged
+  }
+}
+
+# ---- report / apply ------------------------------------------------------------------------------------------
+if ($todo.Count -eq 0) { Write-Host "Already in sync: $CodexDir"; exit 0 }
+if ($Check) { $todo | ForEach-Object { Write-Host "differs: $_" }; exit 1 }
+
+foreach ($m in $copy) { Backup (Join-Path $scriptDir $m.name) "hooks\ai-helper\$($m.name)" }
+if ($hooksText) { Backup $hooksPath 'hooks.json' }
+
+New-Item -ItemType Directory -Force -Path $scriptDir | Out-Null
+foreach ($m in $copy) { Copy-Item $m.from (Join-Path $scriptDir $m.name) -Force }
+
+if ($hooksText) {
+  New-Item -ItemType Directory -Force -Path $CodexDir | Out-Null
+  [IO.File]::WriteAllText($hooksPath, $hooksText, $utf8NoBom)
+  # read it back: every event of the template must now have one of our groups, otherwise put the old file back
+  $ok = $true
+  try {
+    $written = (Get-Content -Raw -Encoding UTF8 $hooksPath) | ConvertFrom-Json
+    foreach ($p in $snippet.hooks.PSObject.Properties) {
+      $mine = @(@($written.hooks.($p.Name)) | Where-Object { $_ -and (Test-Owned $_) })
+      if ($mine.Count -ne @($p.Value).Count) { $ok = $false }
+    }
+  } catch { $ok = $false }
+  if (-not $ok) {
+    $old = Join-Path $backupDir 'hooks.json'
+    if (Test-Path $old) { Copy-Item $old $hooksPath -Force } else { Remove-Item $hooksPath -Force -ErrorAction SilentlyContinue }
+    throw 'hooks.json did not read back correctly; the previous file was restored.'
+  }
+}
+
+$todo | ForEach-Object { Write-Host "done: $_" }
+if (Test-Path $backupDir) { Write-Host "previous versions: $backupDir" }
+Write-Host 'Next: start Codex and run /hooks, then review and trust the AI Helper hooks (a changed hook must be trusted again).'
+Write-Host 'Restart Codex sessions: hooks are read when a session starts.'
+exit 0

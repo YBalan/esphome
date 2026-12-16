@@ -44,13 +44,18 @@ function Get-StateFile {
 }
 
 function Write-HookLog($message) {
-  # Small log so a misbehaving hook can be diagnosed from either agent (Claude Code or Copilot).
+  # Small log so a misbehaving hook can be diagnosed from any agent (Claude Code, Copilot, Codex, Devin).
   # The hooks are user-level and run for every workspace, so each line says which one (cwd from the payload).
   try {
     $log = Join-Path $env:TEMP "ai-helper-status-hooks\hook.log"
     New-Item -ItemType Directory -Path (Split-Path -Parent $log) -Force | Out-Null
     if ((Test-Path $log) -and (Get-Item $log).Length -gt 100KB) { Set-Content -Path $log -Value "" }
-    $agent = if ($env:CLAUDE_PROJECT_DIR -or $env:CLAUDECODE) { "claude" } else { "other" }
+    # Only a guess for the tag: Codex runs its own installed copy (under a .codex folder), Devin sets DEVIN_PROJECT_DIR
+    # and also runs Claude hooks it finds in ~/.claude, Claude Code sets CLAUDE_PROJECT_DIR/CLAUDECODE.
+    $agent = if ($PSScriptRoot -match '[\\/]\.codex[\\/]') { "codex" }
+             elseif ($env:DEVIN_PROJECT_DIR) { "devin" }
+             elseif ($env:CLAUDE_PROJECT_DIR -or $env:CLAUDECODE) { "claude" }
+             else { "other" }
     $where = if ($script:HookCwd) { " cwd=$($script:HookCwd)" } else { "" }
     Add-Content -Path $log -Value ("{0:s} [{1}] {2}{3}" -f (Get-Date), $agent, $message, $where)
   } catch {
@@ -92,7 +97,7 @@ function Get-PayloadValue($payload, [string[]]$names) {
 
 function Normalize-ToolName([string]$toolName) {
   switch ($toolName) {
-    { $_ -in @("AskUserQuestion", "ask_user") } { return "ask_user" }
+    { $_ -in @("AskUserQuestion", "ask_user", "ask_user_question") } { return "ask_user" }   # Claude Code, Copilot, Devin
     { $_ -in @("ExitPlanMode", "exit_plan_mode") } { return "exit_plan_mode" }
     default { return $toolName.ToLowerInvariant() }
   }

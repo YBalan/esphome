@@ -1,0 +1,74 @@
+# Crash and watchdog test buttons for jkbms_v2. Each entity costs RAM, so normal builds leave them
+# out: uncomment `packages:` at the top of jkbms_v2.yaml and rebuild to get them.
+button:
+    # One-off checks of the panic capture. Disabled in HA until you enable the
+    # entity; pressing one crashes and reboots the device on purpose. After the
+    # reboot "BMS Last Panic" and "BMS Last Panic Backtrace" must be filled in. They are only
+    # published while "BMS Diagnostics" is on, so turn that on first.
+  - platform: template
+    name: "BMS Test Panic (abort)"
+    id: test_panic_abort_btn
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: "mdi:bug-outline"
+    on_press:
+      - lambda: "abort();"
+
+  - platform: template
+    name: "BMS Test Panic (fault)"
+    id: test_panic_fault_btn
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: "mdi:bug-outline"
+    on_press:
+      - lambda: "*(volatile int *) 0 = 1;"
+
+    # Blocks the main loop for 40 s (the task watchdog fires after 30 s) to check the
+    # watchdog stack capture: after the reset "BMS Last Watchdog Backtrace" must show
+    # vTaskDelay / delay on top of a call chain from this button. The relay and the BMS
+    # polling are not serviced during the test; the device resets by itself.
+  - platform: template
+    name: "BMS Test Watchdog (block loop)"
+    id: test_wdt_block_btn
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: "mdi:bug-outline"
+    on_press:
+      - lambda: |-
+          wdt_forensics::refresh_tasks();
+          esphome::delay(40000);
+
+    # Checks the stall sampler, which only matters when the task watchdog interrupt does not
+    # run. Blocks the loop for 15 s, then restarts as if it were a task-watchdog reset. After
+    # it "BMS Last Watchdog" must read "<component> (stalled 15s ... no watchdog interrupt)".
+  - platform: template
+    name: "BMS Test Watchdog (sampler only)"
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: "mdi:bug-outline"
+    on_press:
+      - lambda: |-
+          if (!id(diagnostics).state) {
+            ESP_LOGW("test", "Turn on the BMS Diagnostics switch first");
+            return;
+          }
+          wdt_forensics::refresh_tasks();
+          esphome::delay(15000);
+          wdt_forensics::restart_as_watchdog();
+
+    # Checks the freeze recorder: both CPUs stop with every interrupt masked, so the interrupt
+    # watchdog resets the chip with no panic report. After it the reset reason is "interrupt
+    # watchdog", "BMS Last Watchdog" reads "CPU0 stopped 100ms before CPU1 (task ipc0); ..."
+    # and "BMS Last Watchdog CPU1" decodes to freeze_this_cpu / test_freeze_cpus.
+  - platform: template
+    name: "BMS Test Watchdog (freeze CPUs)"
+    entity_category: diagnostic
+    disabled_by_default: true
+    icon: "mdi:bug-outline"
+    on_press:
+      - lambda: |-
+          if (!id(diagnostics).state) {
+            ESP_LOGW("test", "Turn on the BMS Diagnostics switch first");
+            return;
+          }
+          wdt_forensics::test_freeze_cpus();

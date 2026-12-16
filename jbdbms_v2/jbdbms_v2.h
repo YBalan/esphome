@@ -52,7 +52,8 @@ inline std::string format_minutes_hm(uint32_t total_minutes) {
 }
 
 inline std::string format_charging_time(float hours_raw) {
-  if (hours_raw <= 0) {
+  // NaN (no value yet, e.g. right after boot) passes "<= 0" and would print as 71582788h 15m.
+  if (std::isnan(hours_raw) || hours_raw <= 0) {
     return "NA";
   }
 
