@@ -8,15 +8,16 @@ Copilot one). Static: it reads the files, changes nothing and needs no agent ins
   pwsh -NoProfile -File ai-helper/tools/check-hooks.ps1                                        exit 1 = something is inconsistent
 
 Agents and where they get their hooks:
-  Claude Code  claude-hooks/settings-hooks.json   {{POWERSHELL}} / {{HOME}} become powershell.exe or pwsh per OS (install.ps1)
+  Claude Code  claude-hooks/settings-hooks.json   {{POWERSHELL}} / {{HOME}} become powershell.exe or the absolute path of pwsh per OS (install.ps1)
   Devin        the same ~/.claude hooks (it reads Claude's settings.json), so it is covered by the Claude checks
-  Copilot      copilot-hooks/ai-helper.json       a "powershell" command (Windows) and a "bash" command (macOS/Linux) per hook
+  Copilot      copilot-hooks/ai-helper.json       a "powershell" command (Windows) and a "bash" command (macOS/Linux, {{PWSH}} = the absolute path of pwsh) per hook
   Codex        codex-hooks/hooks.template.json    {{POWERSHELL}} -File "{{SCRIPT}}" per OS (install.ps1)
 What it checks:
   1. every command runs the status script (or, for Claude, the usage script) with a -Mode / -PayloadFilter the script accepts
   2. the events all agents have (SessionStart, UserPromptSubmit, PostToolUse, Stop, SessionEnd) map to the same mode
   3. Claude and Codex commands start with {{POWERSHELL}} (no hard-coded shell); every Copilot hook has both the
-     powershell and the bash command, and they agree on mode and filter
+     powershell and the bash command ({{PWSH}}, never a bare pwsh: the PATH of an agent started from Finder / the Dock
+     lacks Homebrew), and they agree on mode and filter
   4. events that only some agents have are the ones listed under $knownDifferences below (a new one must be added there on purpose)
   5. timeouts: 10 s everywhere, except the Codex events that Codex caps at 3 s
   6. every .ps1 under tools/ is ASCII (Windows PowerShell 5.1 reads a file without a BOM as ANSI) and parses
@@ -94,6 +95,8 @@ foreach ($h in ($hooks | Where-Object { $_.Agent -in 'claude', 'codex' })) {
 foreach ($h in ($hooks | Where-Object { $_.Agent -eq 'copilot' })) {
   if (-not $h.Command) { Fail "copilot $($h.Event) $($h.Matcher): no powershell command (Windows)" }
   if (-not $h.Bash) { Fail "copilot $($h.Event) $($h.Matcher): no bash command (macOS/Linux)" }
+  elseif (-not $h.Bash.Contains('{{PWSH}} -NoProfile')) { Fail "copilot $($h.Event) $($h.Matcher): the bash command must start PowerShell as {{PWSH}} (install.ps1 puts in its absolute path; a bare pwsh is not found by an agent started from Finder / the Dock)" }
+  elseif ($h.Bash -match '(^|[\s;&|(])pwsh\b') { Fail "copilot $($h.Event) $($h.Matcher): the bash command has a bare pwsh; use {{PWSH}}" }
 }
 if ($problems.Count -eq $before) { Pass 'no hard-coded shell in the Claude/Codex templates; every Copilot hook has a powershell and a bash command' }
 

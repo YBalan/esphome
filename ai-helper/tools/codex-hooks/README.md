@@ -56,11 +56,14 @@ script only knows how to read Claude's and Copilot's).
 
 ```
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:/Users/<you>/.codex/hooks/ai-helper/ai-helper-status-sync.ps1" -Mode idle    (Windows)
-pwsh -NoProfile -File "/home/<you>/.codex/hooks/ai-helper/ai-helper-status-sync.ps1" -Mode idle                                          (macOS / Linux)
+'/opt/homebrew/bin/pwsh' -NoProfile -File "/Users/<you>/.codex/hooks/ai-helper/ai-helper-status-sync.ps1" -Mode idle                      (macOS / Linux)
 ```
 
 `hooks.template.json` has `{{POWERSHELL}} -File "{{SCRIPT}}" -Mode ...`; the installer fills in the shell of the OS it runs on,
-the same way the Claude installer does.
+the same way the Claude installer does. On macOS / Linux that is the **absolute path** of PowerShell 7 (the one on the PATH,
+else the usual install places, else the pwsh running the installer), quoted for the shell: the ChatGPT desktop app, started
+from Finder or the Dock, does not get Homebrew's folder in its PATH, so a bare `pwsh` would never start. If you move PowerShell,
+run the installer again.
 
 Absolute path with forward slashes in double quotes, so it runs the same whether Codex starts hooks through cmd,
 PowerShell or bash (the docs do not say which it uses on Windows). The script reads Codex's JSON payload from stdin

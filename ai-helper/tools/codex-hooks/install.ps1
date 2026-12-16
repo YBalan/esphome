@@ -10,7 +10,8 @@ What it does:
      README to <CodexDir>\hooks\ai-helper\
   2. merges hooks.template.json into <CodexDir>\hooks.json. The {{SCRIPT}} placeholder becomes the absolute path of the
      installed status script (forward slashes, so the command works whichever shell Codex uses on Windows), and
-     {{POWERSHELL}} the command that runs it on this OS (Windows: powershell.exe, as the other agents; macOS/Linux: pwsh). Hooks
+     {{POWERSHELL}} the command that runs it on this OS (Windows: powershell.exe, as the other agents; macOS/Linux: the
+     absolute path of pwsh, quoted for the shell: an agent started from Finder / the Dock has no Homebrew in its PATH). Hooks
      whose command runs ai-helper-status-sync.ps1 or ai-helper-usage-sync.ps1 (from any folder) are replaced; every
      other hook, also one that shares a group with ours, and every other key of hooks.json is kept. A missing
      hooks.json is created. Hooks in config.toml ([hooks] tables) are never touched.
@@ -41,9 +42,27 @@ $todo         = New-Object System.Collections.Generic.List[string]
 
 function Read-Text([string]$path) { ([IO.File]::ReadAllText($path)) -replace "`r`n", "`n" }
 
-# The hook command line of this OS. Windows keeps powershell.exe (5.1 is always there); elsewhere PowerShell 7 is pwsh.
+# The hook command line of this OS. Windows keeps powershell.exe (5.1 is always there); elsewhere PowerShell 7 is pwsh,
+# by its ABSOLUTE path: an agent started from Finder / the Dock / a desktop launcher does not get the shell's PATH
+# (Homebrew's /opt/homebrew/bin is not in it), so a bare pwsh would install fine and then no hook would ever start.
 $onWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or [bool]$IsWindows
-$powershell = if ($onWindows) { 'powershell.exe -NoProfile -ExecutionPolicy Bypass' } else { 'pwsh -NoProfile' }
+
+# macOS / Linux: where PowerShell 7 is. The PATH entry (a stable symlink) wins over the real, possibly versioned file
+# (snap and Homebrew move that on every upgrade); then the usual install places; last, the pwsh running this installer.
+function Get-PwshPath {
+  $cmd = Get-Command pwsh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($cmd -and ([string]$cmd.Source).StartsWith('/')) { return [string]$cmd.Source }
+  foreach ($c in '/opt/homebrew/bin/pwsh', '/usr/local/bin/pwsh', '/usr/local/microsoft/powershell/7/pwsh', '/usr/bin/pwsh', '/snap/bin/pwsh') {
+    if (Test-Path -LiteralPath $c) { return $c }
+  }
+  return (Get-Process -Id $PID).Path
+}
+# one word for a POSIX shell (sh, bash, zsh): single quotes, an embedded ' becomes '\''
+function ConvertTo-ShellWord([string]$s) { return "'" + $s.Replace("'", "'\''") + "'" }
+# text that goes inside a JSON string
+function ConvertTo-JsonText([string]$s) { return $s.Replace('\', '\\').Replace('"', '\"') }
+
+$powershell = if ($onWindows) { 'powershell.exe -NoProfile -ExecutionPolicy Bypass' } else { (ConvertTo-ShellWord (Get-PwshPath)) + ' -NoProfile' }
 
 function Backup([string]$path, [string]$relative) {
   if (-not (Test-Path $path)) { return }
@@ -84,7 +103,7 @@ foreach ($m in $map) {
 
 # ---- 2. hooks.json -------------------------------------------------------------------------------------------
 $statusScript = (Join-Path $scriptDir 'ai-helper-status-sync.ps1') -replace '\\', '/'
-$templateText = (Get-Content -Raw -Encoding UTF8 $templatePath).Replace('{{POWERSHELL}}', $powershell).Replace('{{SCRIPT}}', $statusScript)
+$templateText = (Get-Content -Raw -Encoding UTF8 $templatePath).Replace('{{POWERSHELL}}', (ConvertTo-JsonText $powershell)).Replace('{{SCRIPT}}', $statusScript)
 $snippet = $templateText | ConvertFrom-Json
 if (-not $snippet.hooks) { throw 'hooks.template.json has no "hooks" block' }
 

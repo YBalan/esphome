@@ -168,13 +168,19 @@ elseif (-not $realCmd) { Warn "no UserPromptSubmit hook of AI Helper found in th
 else {
   $before2 = @(if (Test-Path $logFile) { Get-Content $logFile }).Count
   if ($agent -eq 'claude') { $env:CLAUDECODE = '1'; $env:CLAUDE_PROJECT_DIR = (Get-Location).Path }
-  if ($agent -eq 'copilot' -and $onWindows) { '{}' | & $psHost -NoProfile -ExecutionPolicy Bypass -Command $realCmd } else { '{}' | & $bash -c $realCmd }
+  # macOS / Linux: an agent started from Finder / the Dock / a desktop launcher has the system PATH only (no Homebrew, no
+  # /usr/local/bin), so run the command with that PATH: a hook that starts a bare pwsh would pass from this terminal and fail there
+  $savedPath = $env:PATH
+  if (-not $onWindows) { $env:PATH = '/usr/bin:/bin:/usr/sbin:/sbin' }
+  try {
+    if ($agent -eq 'copilot' -and $onWindows) { '{}' | & $psHost -NoProfile -ExecutionPolicy Bypass -Command $realCmd } else { '{}' | & $bash -c $realCmd }
+  } finally { $env:PATH = $savedPath }
   Remove-Item Env:CLAUDECODE, Env:CLAUDE_PROJECT_DIR -ErrorAction SilentlyContinue
   $new2 = @(Get-NewLogLines $before2)
   if ($new2.Count -gt 0) {
     Write-Host ('  hook.log: ' + $new2[-1])
     if ($new2[-1] -match 'result=(sent|unchanged)') { Ok 'the hook command works through the shell too' } else { Bad 'the hook command FAILED through the shell (see the line above): this is what Claude Code runs' }
-  } else { Bad 'through the shell the hook wrote nothing to hook.log: Claude Code cannot start it this way' }
+  } else { Bad ('through the shell the hook wrote nothing to hook.log: ' + $agentName + ' cannot start it this way' + $(if ($onWindows) { '' } else { ' (run with the PATH of an app started from Finder: /usr/bin:/bin:/usr/sbin:/sbin; the hook must start pwsh by its absolute path, run install-mqtt again)' })) }
   Start-Sleep -Seconds 2
 }
 

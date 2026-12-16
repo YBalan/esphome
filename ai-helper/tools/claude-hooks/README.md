@@ -27,7 +27,7 @@ hook command and a few OS details differ, and the installer picks them:
 | | Windows | macOS / Linux |
 |---|---|---|
 | install | `install-usb` / `install-mqtt` (`.bat` in the zip; `tools/install-usb.ps1` from a clone) or `install.ps1` | `install-usb.command` / `install-mqtt.command` (macOS zip), `pwsh -File tools/install-usb.ps1` (Linux), or `pwsh -File install.ps1` (macOS: `brew install --cask powershell` once) |
-| hook command (generated from the `{{POWERSHELL}}` / `{{HOME}}` template in `settings-hooks.json`) | `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '... $env:USERPROFILE ...'` | `pwsh -NoProfile -Command '... $HOME ...'` |
+| hook command (generated from the `{{POWERSHELL}}` / `{{HOME}}` template in `settings-hooks.json`) | `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '... $env:USERPROFILE ...'` | `'/opt/homebrew/bin/pwsh' -NoProfile -Command '... $HOME ...'` (the absolute path the installer found, see below) |
 | the board's port | found through the registry (`COMn`) | macOS `/dev/cu.usbmodem*` (found with `ioreg`), Linux `/dev/ttyACM*` (found in `/sys`); VID 303A, PID 1001 |
 | stored transport setting | `setx AI_HELPER_TRANSPORT` (user variable) | `~/.ai-helper/transport` (first line; also read on Windows) |
 | MQTT password in `~/.ai-helper/mqtt.json` | DPAPI (this user, this PC) | `plain:` text in a file with mode 600 |
@@ -40,10 +40,20 @@ Copilot hook has both commands.
 
 | Agent | Definition (installed by) | Windows command | macOS / Linux command |
 |---|---|---|---|
-| Claude Code | `settings-hooks.json` -> `~/.claude/settings.json` (`claude-hooks/install.ps1`) | `powershell.exe ... -Command '...'` | `pwsh -NoProfile -Command '...'` |
+| Claude Code | `settings-hooks.json` -> `~/.claude/settings.json` (`claude-hooks/install.ps1`) | `powershell.exe ... -Command '...'` | `'<abs path>/pwsh' -NoProfile -Command '...'` |
 | Devin (CLI, Desktop) | reads the same `~/.claude/settings.json`; `DEVIN_PROJECT_DIR` marks it | same as Claude | same as Claude |
-| GitHub Copilot | `ai-helper.json` -> `~/.copilot/hooks/` (`copilot-hooks/install.ps1`) | its `powershell` field | its `bash` field (`pwsh -NoProfile -File ...`) |
-| OpenAI Codex (CLI, ChatGPT desktop app) | `hooks.template.json` -> `~/.codex/hooks.json` (`codex-hooks/install.ps1`) | `powershell.exe ... -File "<script>"` | `pwsh -NoProfile -File "<script>"` |
+| GitHub Copilot | `ai-helper.json` -> `~/.copilot/hooks/` (`copilot-hooks/install.ps1`) | its `powershell` field | its `bash` field (`'<abs path>/pwsh' -NoProfile -File ...`) |
+| OpenAI Codex (CLI, ChatGPT desktop app) | `hooks.template.json` -> `~/.codex/hooks.json` (`codex-hooks/install.ps1`) | `powershell.exe ... -File "<script>"` | `'<abs path>/pwsh' -NoProfile -File "<script>"` |
+
+**Why the absolute path of `pwsh` (macOS / Linux).** An agent started from Finder, the Dock or a desktop launcher does not
+inherit the PATH of your shell: Homebrew's `/opt/homebrew/bin` (and often `/usr/local/bin`) is not in it. The `.command`
+launchers add those folders to the PATH of the *installer* only, so with a bare `pwsh` the install would succeed and then
+no hook could start in a GUI-started agent. So each installer (`claude-hooks`, `codex-hooks`, `copilot-hooks`) looks up
+PowerShell 7 and writes its absolute path, quoted for the shell (`'...'`, a `'` inside becomes `'\''`), into the hook
+command: the `pwsh` found on the PATH (a stable symlink, e.g. `/opt/homebrew/bin/pwsh`), else the usual places
+(`/usr/local/bin`, `/usr/local/microsoft/powershell/7`, `/usr/bin`, `/snap/bin`), else the pwsh that runs the installer. If you
+move or reinstall PowerShell elsewhere, run the installer again (`install.ps1 -Check` reports the difference).
+`diagnose-mqtt` runs the installed command with the PATH of such an app (`/usr/bin:/bin:/usr/sbin:/sbin`) to prove it.
 
 Events that all four have: session start (`idle`), prompt and tool use (`reasoning`), stop (`classify-stop`), session end (`idle`).
 The rest is deliberate: the question/plan tools and the Devin permission events only exist in the Claude format, Copilot has
