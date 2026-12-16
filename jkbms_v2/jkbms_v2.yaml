@@ -30,7 +30,7 @@ substitutions:
   # "BMS Charging Active" detection: turns on when current >= threshold, turns off
   # only after current stays below the threshold for the whole off delay.
   charging_current_threshold_a: "7.0"
-  charging_off_delay_ms: "60000"  # 1 minute
+  charging_off_delay_ms: "120000"  # 2 minutes
 
 # Crash and watchdog test buttons. Each costs RAM, so they are left out of normal builds:
 # uncomment and rebuild to use them.
