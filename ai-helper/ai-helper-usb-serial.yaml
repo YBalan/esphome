@@ -1,5 +1,5 @@
 # USB command channel for the semaphore: a COM port on the PC instead of an HTTP webhook.
-# Protocol and C++ helpers: ai-helper-usb-serial.h. Host side: claude-hooks/ai-helper-usb.ps1.
+# Protocol and C++ helpers: ai-helper-usb-serial.h. Host side: tools/claude-hooks/ai-helper-usb.ps1.
 #
 # Needs the semaphore package (sem_ai_status_select, sem_usage_remaining, sem_usage_source) and a chip
 # with the USB Serial/JTAG peripheral (ESP32-C3/C6/H2/S3), with the logger left on USB_SERIAL_JTAG.

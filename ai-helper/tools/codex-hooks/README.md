@@ -3,7 +3,7 @@
 User-level [Codex hooks](https://developers.openai.com/codex/hooks) that drive the AI Helper semaphore, the same
 light the [Claude Code](../claude-hooks/README.md) and [Copilot](../copilot-hooks/README.md) hooks drive: the
 ESP32-C3 on a COM port and/or the WiFi device, as chosen by `AI_HELPER_TRANSPORT`
-([USB semaphore](../README.md#usb-semaphore-esp32-c3)). They apply to the Codex CLI and to the Codex (Coding) part of
+([USB semaphore](../../README.md#usb-semaphore-esp32-c3)). They apply to the Codex CLI and to the Codex (Coding) part of
 the ChatGPT desktop app, which reads the same `hooks.json`. Plain ChatGPT chat has no hook or status API, so there is
 nothing to hook there.
 
@@ -14,12 +14,14 @@ nothing to hook there.
 ## Install
 
 ```
-powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1          install / update
+powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1          install / update          (Windows)
 powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Check   differences only (exit 1 = not in sync)
+pwsh -NoProfile -File install.ps1 [-Check]                               macOS / Linux (PowerShell 7)
 ```
 
 or the VS Code tasks **`AI Helper: install Codex hooks`** / **`AI Helper: check Codex hooks (no changes)`**, or
-`install-usb-only.bat codex` from the USB-only package. The installer
+`install-usb codex` / `install-mqtt codex` from the install zips (`install-usb.bat codex`, `install-usb.command codex`,
+`pwsh -NoProfile -File tools/install-usb.ps1 codex`). The installer
 
 1. copies `ai-helper-status-sync.ps1` and `ai-helper-usb.ps1` (shared with the Claude hooks) and this README to
    `~/.codex/hooks/ai-helper/` (`$CODEX_HOME` instead of `~/.codex` when it is set),
@@ -53,8 +55,15 @@ script only knows how to read Claude's and Copilot's).
 ## How the hook commands look
 
 ```
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:/Users/<you>/.codex/hooks/ai-helper/ai-helper-status-sync.ps1" -Mode idle
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:/Users/<you>/.codex/hooks/ai-helper/ai-helper-status-sync.ps1" -Mode idle    (Windows)
+'/opt/homebrew/bin/pwsh' -NoProfile -File "/Users/<you>/.codex/hooks/ai-helper/ai-helper-status-sync.ps1" -Mode idle                      (macOS / Linux)
 ```
+
+`hooks.template.json` has `{{POWERSHELL}} -File "{{SCRIPT}}" -Mode ...`; the installer fills in the shell of the OS it runs on,
+the same way the Claude installer does. On macOS / Linux that is the **absolute path** of PowerShell 7 (the one on the PATH,
+else the usual install places, else the pwsh running the installer), quoted for the shell: the ChatGPT desktop app, started
+from Finder or the Dock, does not get Homebrew's folder in its PATH, so a bare `pwsh` would never start. If you move PowerShell,
+run the installer again.
 
 Absolute path with forward slashes in double quotes, so it runs the same whether Codex starts hooks through cmd,
 PowerShell or bash (the docs do not say which it uses on Windows). The script reads Codex's JSON payload from stdin
@@ -63,7 +72,7 @@ exits 0 (exit 2 would block the agent). `commandWindows` is not used.
 
 Timeouts: 10 s, and **3 s for `Interrupt` and `SessionEnd`** (Codex defaults them to 1 s, maximum 3). The script needs
 about 1 to 2.5 s, so on a slow moment the close/interrupt hook can be cut off; the light then stays until the next
-event. `set-idle.bat` and the board's Done timer cover that.
+event. `set-idle` and the board's Done timer cover that.
 
 ## Diagnostics
 

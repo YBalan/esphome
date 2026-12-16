@@ -1,0 +1,125 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{POWERSHELL}} '$payload=[Console]::In.ReadToEnd(); & (Join-Path {{HOME}} .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode idle -PayloadJson $payload; exit 0'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{POWERSHELL}} '$payload=[Console]::In.ReadToEnd(); & (Join-Path {{HOME}} .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode reasoning -PayloadJson $payload; exit 0'",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "{{POWERSHELL}} '& (Join-Path {{HOME}} .claude/hooks/ai-helper/ai-helper-usage-sync.ps1); exit 0'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion|ExitPlanMode|ask_user|ask_user_question|exit_plan_mode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{POWERSHELL}} '$payload=[Console]::In.ReadToEnd(); & (Join-Path {{HOME}} .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode need_user_action -PayloadFilter InteractiveTool -PayloadJson $payload; exit 0'",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "request_scope|add_workspace_directory",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{POWERSHELL}} '$payload=[Console]::In.ReadToEnd(); & (Join-Path {{HOME}} .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode allow_action -PayloadFilter PermissionTool -PayloadJson $payload; exit 0'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{POWERSHELL}} '$payload=[Console]::In.ReadToEnd(); & (Join-Path {{HOME}} .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode reasoning -PayloadJson $payload; exit 0'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{POWERSHELL}} '$payload=[Console]::In.ReadToEnd(); & (Join-Path {{HOME}} .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode allow_action -PayloadFilter PermissionPrompt -PayloadJson $payload; exit 0'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{POWERSHELL}} '$payload=[Console]::In.ReadToEnd(); & (Join-Path {{HOME}} .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode allow_action -PayloadFilter PermissionPrompt -PayloadJson $payload; exit 0'",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "elicitation_dialog",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{POWERSHELL}} '$payload=[Console]::In.ReadToEnd(); & (Join-Path {{HOME}} .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode need_user_action -PayloadFilter ElicitationDialog -PayloadJson $payload; exit 0'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{POWERSHELL}} '$payload=[Console]::In.ReadToEnd(); & (Join-Path {{HOME}} .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode classify-stop -PayloadJson $payload; exit 0'",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "{{POWERSHELL}} '& (Join-Path {{HOME}} .claude/hooks/ai-helper/ai-helper-usage-sync.ps1); exit 0'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{POWERSHELL}} '$payload=[Console]::In.ReadToEnd(); & (Join-Path {{HOME}} .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode idle -PayloadJson $payload; exit 0'",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

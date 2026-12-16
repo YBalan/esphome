@@ -5,6 +5,7 @@
       {
         "type": "command",
         "powershell": "Set-ExecutionPolicy Bypass -Scope Process -Force -ErrorAction SilentlyContinue; $d=if($env:COPILOT_HOME){$env:COPILOT_HOME}else{Join-Path $env:USERPROFILE .copilot}; $payload=[Console]::In.ReadToEnd(); & (Join-Path $d hooks/ai-helper/ai-helper-status-sync.ps1) -Mode idle -PayloadJson $payload; exit 0",
+        "bash": "d=\"${COPILOT_HOME:-$HOME/.copilot}\"; {{PWSH}} -NoProfile -File \"$d/hooks/ai-helper/ai-helper-status-sync.ps1\" -Mode idle >/dev/null 2>&1; exit 0",
         "timeoutSec": 10
       }
     ],
@@ -12,6 +13,7 @@
       {
         "type": "command",
         "powershell": "Set-ExecutionPolicy Bypass -Scope Process -Force -ErrorAction SilentlyContinue; $d=if($env:COPILOT_HOME){$env:COPILOT_HOME}else{Join-Path $env:USERPROFILE .copilot}; $payload=[Console]::In.ReadToEnd(); & (Join-Path $d hooks/ai-helper/ai-helper-status-sync.ps1) -Mode reasoning -PayloadJson $payload; exit 0",
+        "bash": "d=\"${COPILOT_HOME:-$HOME/.copilot}\"; {{PWSH}} -NoProfile -File \"$d/hooks/ai-helper/ai-helper-status-sync.ps1\" -Mode reasoning >/dev/null 2>&1; exit 0",
         "timeoutSec": 10
       }
     ],
@@ -19,6 +21,7 @@
       {
         "type": "command",
         "powershell": "Set-ExecutionPolicy Bypass -Scope Process -Force -ErrorAction SilentlyContinue; $d=if($env:COPILOT_HOME){$env:COPILOT_HOME}else{Join-Path $env:USERPROFILE .copilot}; $payload=[Console]::In.ReadToEnd(); & (Join-Path $d hooks/ai-helper/ai-helper-status-sync.ps1) -Mode reasoning -PayloadJson $payload; exit 0",
+        "bash": "d=\"${COPILOT_HOME:-$HOME/.copilot}\"; {{PWSH}} -NoProfile -File \"$d/hooks/ai-helper/ai-helper-status-sync.ps1\" -Mode reasoning >/dev/null 2>&1; exit 0",
         "timeoutSec": 10
       }
     ],
@@ -27,12 +30,14 @@
         "type": "command",
         "matcher": "permission_prompt",
         "powershell": "Set-ExecutionPolicy Bypass -Scope Process -Force -ErrorAction SilentlyContinue; $d=if($env:COPILOT_HOME){$env:COPILOT_HOME}else{Join-Path $env:USERPROFILE .copilot}; $payload=[Console]::In.ReadToEnd(); & (Join-Path $d hooks/ai-helper/ai-helper-status-sync.ps1) -Mode allow_action -PayloadFilter PermissionPrompt -PayloadJson $payload; exit 0",
+        "bash": "d=\"${COPILOT_HOME:-$HOME/.copilot}\"; {{PWSH}} -NoProfile -File \"$d/hooks/ai-helper/ai-helper-status-sync.ps1\" -Mode allow_action -PayloadFilter PermissionPrompt >/dev/null 2>&1; exit 0",
         "timeoutSec": 10
       },
       {
         "type": "command",
         "matcher": "elicitation_dialog",
         "powershell": "Set-ExecutionPolicy Bypass -Scope Process -Force -ErrorAction SilentlyContinue; $d=if($env:COPILOT_HOME){$env:COPILOT_HOME}else{Join-Path $env:USERPROFILE .copilot}; $payload=[Console]::In.ReadToEnd(); & (Join-Path $d hooks/ai-helper/ai-helper-status-sync.ps1) -Mode need_user_action -PayloadFilter ElicitationDialog -PayloadJson $payload; exit 0",
+        "bash": "d=\"${COPILOT_HOME:-$HOME/.copilot}\"; {{PWSH}} -NoProfile -File \"$d/hooks/ai-helper/ai-helper-status-sync.ps1\" -Mode need_user_action -PayloadFilter ElicitationDialog >/dev/null 2>&1; exit 0",
         "timeoutSec": 10
       }
     ],
@@ -40,6 +45,7 @@
       {
         "type": "command",
         "powershell": "Set-ExecutionPolicy Bypass -Scope Process -Force -ErrorAction SilentlyContinue; $d=if($env:COPILOT_HOME){$env:COPILOT_HOME}else{Join-Path $env:USERPROFILE .copilot}; $payload=[Console]::In.ReadToEnd(); & (Join-Path $d hooks/ai-helper/ai-helper-status-sync.ps1) -Mode classify-stop -PayloadJson $payload; exit 0",
+        "bash": "d=\"${COPILOT_HOME:-$HOME/.copilot}\"; {{PWSH}} -NoProfile -File \"$d/hooks/ai-helper/ai-helper-status-sync.ps1\" -Mode classify-stop >/dev/null 2>&1; exit 0",
         "timeoutSec": 10
       }
     ],
@@ -47,6 +53,7 @@
       {
         "type": "command",
         "powershell": "Set-ExecutionPolicy Bypass -Scope Process -Force -ErrorAction SilentlyContinue; $d=if($env:COPILOT_HOME){$env:COPILOT_HOME}else{Join-Path $env:USERPROFILE .copilot}; $payload=[Console]::In.ReadToEnd(); & (Join-Path $d hooks/ai-helper/ai-helper-status-sync.ps1) -Mode idle -PayloadJson $payload; exit 0",
+        "bash": "d=\"${COPILOT_HOME:-$HOME/.copilot}\"; {{PWSH}} -NoProfile -File \"$d/hooks/ai-helper/ai-helper-status-sync.ps1\" -Mode idle >/dev/null 2>&1; exit 0",
         "timeoutSec": 10
       }
     ]

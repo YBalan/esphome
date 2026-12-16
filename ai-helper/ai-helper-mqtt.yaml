@@ -1,0 +1,169 @@
+# Remote command channel for the semaphore: the device subscribes to an MQTT broker over TLS, so coding agents that run
+# on ANOTHER machine (an AWS WorkSpace, a remote dev box, a container) can drive it without any USB cable, VPN or
+# open port. The hooks side is the "mqtt" transport of tools/claude-hooks/ai-helper-usb.ps1 (AI_HELPER_TRANSPORT=mqtt).
+#
+# Use it through semaphore-mqtt-device.yaml (the USB device plus this package). It needs these ids from the other
+# packages: sem_ai_status_select, sem_usage_remaining, sem_usage_source (ai-helper-semaphore.yaml) and
+# usb_activity_blink (ai-helper-usb-serial.yaml, the board's LED that flashes on every command).
+#
+# Topics (<base> is the secret mqtt_base, e.g. ai-helper/3f9a1c...; one per user/device):
+#   <base>/status   idle | reasoning | done | need_user_action | allow_action     (retained, QoS 1)
+#   <base>/usage    0-100                                                         (retained, QoS 1)
+#   <base>/source   text, up to 32 bytes of UTF-8 (hooks cut longer text)         (retained, QoS 1)
+#   <base>/device/status   online | offline    published by this device (birth / last will)
+# Retained, so the light shows the last state after a reboot or a WiFi drop. Every payload is validated like a line of
+# the USB protocol; anything else is logged and dropped, so the broker can never make the device do more than that.
+# A status chosen on the device itself (its web page, Home Assistant, the USB port) is published back to <base>/status,
+# so the retained value does not pull the light back to an older state the next time the board reconnects.
+#
+# The board subscribes to the three topics above and nothing else: topic_prefix is empty on purpose, because with a
+# prefix ESPHome subscribes to <prefix>/<entity>/command for every entity (restart button, switches, ...), which would
+# let anyone who can publish on the broker restart or reconfigure the board. Without a prefix those topics stay
+# internal; the birth/will messages are therefore spelled out below.
+#
+# Needs in secrets.yaml (see secrets.example.yaml): mqtt_broker, mqtt_username, mqtt_password, mqtt_base.
+# The broker certificate is verified against ESP-IDF's certificate bundle (no certificate to paste for EMQX Cloud,
+# a Let's Encrypt broker, your own Mosquitto, ...).
+
+# `verify_ssl` below (TLS checked against ESP-IDF's certificate bundle) exists from ESPHome 2026.11. Older versions reject
+# the option, and on them a broker connection without a certificate_authority is plain TCP, so the build is refused here
+# instead of leaving the broker password unencrypted. tools/flash-mqtt.ps1 checks the version and offers to upgrade.
+esphome:
+  min_version: "2026.11.0"
+
+mqtt:
+  id: mqtt_client
+  broker: !secret mqtt_broker
+  port: 8883
+  username: !secret mqtt_username
+  password: !secret mqtt_password
+  verify_ssl: true
+  # The device is controlled from the hooks, not discovered by Home Assistant (the native API still works for HA).
+  discovery: false
+  # Send publishes from the ESP-IDF MQTT task instead of blocking the main loop while TLS is slow.
+  idf_send_async: true
+  # No prefix: no <prefix>/<entity>/command topics (see the header), so birth and last will are explicit.
+  topic_prefix:
+  birth_message:
+    topic: ${mqtt_base}/device/status
+    payload: online
+    qos: 1
+    retain: true
+  will_message:
+    topic: ${mqtt_base}/device/status
+    payload: offline
+    qos: 1
+    retain: true
+  # Do not stream the device log into the broker (on by default): it would need publish rights and sends noise.
+  log_topic:
+  # Like the WiFi and API settings of this project: never reboot because the broker is unreachable for a while; the
+  # client reconnects by itself.
+  reboot_timeout: 0s
+  on_connect:
+    # No retained status may arrive (nothing was ever published): then a status changed while offline is sent here.
+    - delay: 5s
+    - lambda: |-
+        if (!id(remote_pending_status).empty() && id(mqtt_client)->is_connected()) {
+          const std::string pending = id(remote_pending_status);
+          id(remote_pending_status).clear();
+          if (id(mqtt_client)->publish("${mqtt_base}/status", pending, 1, true)) {
+            id(remote_last_status) = pending;
+            ESP_LOGI("remote", "status %s (changed while offline) published", pending.c_str());
+          }
+        }
+  on_message:
+    - topic: ${mqtt_base}/status
+      qos: 1
+      then:
+        - lambda: |-
+            const char *option = ai_helper::usb_serial::status_option_for(x);
+            if (option == nullptr) {
+              ESP_LOGW("remote", "status: unknown payload dropped");
+              return;
+            }
+            ESP_LOGI("remote", "status %s", x.c_str());
+            if (!id(remote_pending_status).empty()) {
+              // The board changed its own status while it was offline (e.g. the Done timer went to Idle): that is newer
+              // than the retained value being replayed now, so it goes to the broker instead of being overwritten.
+              const std::string pending = id(remote_pending_status);
+              id(remote_pending_status).clear();
+              if (id(mqtt_client)->publish("${mqtt_base}/status", pending, 1, true)) {
+                id(remote_last_status) = pending;
+                ESP_LOGI("remote", "status %s (changed while offline) kept and published", pending.c_str());
+                return;
+              }
+            }
+            // remember what the broker holds (as the lower-case word of the option), so applying it below is not
+            // published back by the select's on_value
+            id(remote_last_status) = option;
+            for (char &c : id(remote_last_status)) c = (c == ' ') ? '_' : (char) std::tolower((unsigned char) c);
+            id(sem_ai_status_select).make_call().set_option(option).perform();
+            id(usb_activity_blink).execute();
+
+    - topic: ${mqtt_base}/usage
+      qos: 1
+      then:
+        - lambda: |-
+            // digits only, 0-100
+            bool valid = !x.empty() && x.size() <= 3;
+            for (char c : x) valid = valid && (c >= '0' && c <= '9');
+            const int value = valid ? atoi(x.c_str()) : -1;
+            if (value < 0 || value > 100) {
+              ESP_LOGW("remote", "usage: payload dropped (0-100 expected)");
+              return;
+            }
+            ESP_LOGI("remote", "usage %d", value);
+            id(sem_usage_remaining).make_call().set_value(value).perform();
+            id(usb_activity_blink).execute();
+
+    - topic: ${mqtt_base}/source
+      qos: 1
+      then:
+        - lambda: |-
+            // the text entity's max_length is 32 BYTES; the hooks cut longer labels at a character boundary
+            bool valid = !x.empty() && x.size() <= 32;
+            // printable text of any kind (the USB text entity takes the same), no control characters
+            for (char c : x) valid = valid && !std::iscntrl((unsigned char) c);
+            if (!valid) {
+              ESP_LOGW("remote", "source: payload dropped");
+              return;
+            }
+            ESP_LOGI("remote", "source %s", x.c_str());
+            // Skip a no-op write (ESPHome's template text logs a misleading "too long to save" warning for it).
+            if (id(sem_usage_source).state != x) {
+              id(sem_usage_source).make_call().set_value(x).perform();
+            }
+            id(usb_activity_blink).execute();
+
+globals:
+  # The status the broker holds (the word of the last applied or published status), see the select below.
+  - id: remote_last_status
+    type: std::string
+    initial_value: '""'
+  # A status the board changed to while MQTT was down (published, or kept against the retained replay, once it is back).
+  - id: remote_pending_status
+    type: std::string
+    initial_value: '""'
+
+select:
+  - id: !extend sem_ai_status_select
+    on_value:
+      # A change made on the device itself goes to the broker as the new retained status; made while MQTT is down, it is
+      # remembered and goes out after the reconnect. Changes that came from the broker and the value restored at boot are
+      # not published.
+      - lambda: |-
+          std::string word(x);
+          for (char &c : word) c = (c == ' ') ? '_' : (char) std::tolower((unsigned char) c);
+          // only the statuses the hooks send; Custom1/Custom2 are device-local
+          if (word == "custom1" || word == "custom2" || ai_helper::usb_serial::status_option_for(word) == nullptr) return;
+          if (word == id(remote_last_status)) return;
+          if (!id(mqtt_client)->is_connected()) {
+            // the first seconds after boot are the restored value, not a change
+            if (millis() > 20000) id(remote_pending_status) = word;
+            return;
+          }
+          if (id(mqtt_client)->publish("${mqtt_base}/status", word, 1, true)) {
+            id(remote_pending_status).clear();
+            id(remote_last_status) = word;
+            ESP_LOGI("remote", "status %s published to the broker", word.c_str());
+          }

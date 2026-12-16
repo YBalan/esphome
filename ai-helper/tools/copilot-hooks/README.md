@@ -7,13 +7,13 @@ is set) — and the status script lives next to it in `~/.copilot/hooks/ai-helpe
 separate from the Claude hooks (`~/.claude/`, see [`../claude-hooks/README.md`](../claude-hooks/README.md));
 neither agent reads the other's user-level files, so nothing runs twice.
 
-**Source of truth: the esphome repo, `ai-helper/copilot-hooks/`.** The installed copy must not be edited. The
+**Source of truth: the esphome repo, `ai-helper/tools/copilot-hooks/`.** The installed copy must not be edited. The
 status script itself is shared with the Claude hooks — the installer copies
 [`../claude-hooks/ai-helper-status-sync.ps1`](../claude-hooks/ai-helper-status-sync.ps1) and the USB transport it
 dot-sources, [`../claude-hooks/ai-helper-usb.ps1`](../claude-hooks/ai-helper-usb.ps1) (USB first for the ESP32-C3
 semaphore, HTTP webhook as the fallback), there is no second implementation. After a Windows reinstall or on a new PC, clone the repo and run
 
-    powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper\copilot-hooks\install.ps1
+    powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper\tools\copilot-hooks\install.ps1
 
 or the VS Code task **`AI Helper: install Copilot hooks`** (`AI Helper: check Copilot hooks (no changes)` is the
 read-only check; exit code 1 = not in sync). The installer backs up whatever it changes to
@@ -64,6 +64,16 @@ Rules for editing the `powershell` commands in `ai-helper.json`:
 - **Use PascalCase event names** (`UserPromptSubmit`, `Stop`, ...). camelCase names (`userPromptSubmitted`,
   `agentStop`) deliver camelCase payloads instead; the script handles both field spellings, but keep one format.
 - **Stay away from `preToolUse`/`permissionRequest`** (fail-closed / fires for every tool call; see above).
+- `ai-helper.json` has a `powershell` command (Windows) and a `bash` command (macOS/Linux, runs PowerShell 7) per hook; Copilot picks the one for its OS.
+  The `bash` one is untested on a real Mac (tested on Linux with `sh`: see ../claude-hooks/README.md, Platforms).
+- **Start PowerShell in a `bash` command as `{{PWSH}}`, never as a bare `pwsh`.** The repo file is a template: `install.ps1`
+  writes the installed `~/.copilot/hooks/ai-helper.json` with `{{PWSH}}` replaced by the absolute path of PowerShell 7
+  (quoted for the shell, e.g. `'/opt/homebrew/bin/pwsh'`; on Windows, where the `bash` commands are not used, a plain
+  `pwsh`). Copilot started from Finder / the Dock does not get Homebrew's folder in its PATH, so a bare `pwsh` is not found
+  and no hook starts. This is why the repo copy is not valid to copy by hand; `check-hooks.ps1` fails on a bare `pwsh`.
+- The shared `ai-helper-status-sync.ps1` also has Devin-compatible filters (`PermissionTool`, `PermissionRequest`
+  event, `ask_user_question`). Copilot behaviour is unchanged: the Copilot hook JSON does not use those
+  filters or events.
 
 Diagnostics are shared with the Claude hooks: every run appends one line to
 `%TEMP%\ai-helper-status-hooks\hook.log`, tagged `[other]` in Copilot sessions (no `CLAUDE_PROJECT_DIR` /

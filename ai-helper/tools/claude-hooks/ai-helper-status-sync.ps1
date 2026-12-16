@@ -2,14 +2,14 @@ param(
   [ValidateSet("reasoning", "need_user_action", "allow_action", "done", "idle", "classify-stop")]
   [string]$Mode = "reasoning",
 
-  [ValidateSet("None", "InteractiveTool", "PermissionPrompt", "ElicitationDialog")]
+  [ValidateSet("None", "InteractiveTool", "PermissionTool", "PermissionPrompt", "ElicitationDialog")]
   [string]$PayloadFilter = "None",
 
   [string]$PayloadJson,
 
   [switch]$DryRun,
 
-  # Send even when the cached state says the status was already delivered (set-idle.bat uses it: the device may
+  # Send even when the cached state says the status was already delivered (set-idle uses it: the device may
   # have been changed by hand or by its Done timer since).
   [switch]$Force
 )
@@ -36,9 +36,26 @@ function Read-HookPayload([string]$raw) {
   }
 }
 
+# %TEMP% on Windows (private to the user). On macOS/Linux ~/.ai-helper/state with mode 700, not the shared /tmp, where
+# another account could plant symlinks (this script runs on Windows PowerShell 5.1 and PowerShell 7).
+function Get-HookTempDir {
+  if (($PSVersionTable.PSVersion.Major -lt 6) -or [bool]$IsWindows) {
+    if ($env:TEMP) { return $env:TEMP }
+    return [IO.Path]::GetTempPath()
+  }
+  $parent = Join-Path $(if ($env:HOME) { $env:HOME } else { [Environment]::GetFolderPath('UserProfile') }) ".ai-helper"
+  $dir = Join-Path $parent "state"
+  try {
+    foreach ($d in @($parent, $dir)) {
+      if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null; & chmod 700 $d 2>$null }
+    }
+  } catch {}
+  return $dir
+}
+
 function Get-StateFile {
   # One file for every workspace: there is one device, so its last status is one fact.
-  $stateDir = Join-Path $env:TEMP "ai-helper-status-hooks"
+  $stateDir = Join-Path (Get-HookTempDir) "ai-helper-status-hooks"
   New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
   return Join-Path $stateDir "ai-helper-status.txt"
 }
@@ -47,7 +64,7 @@ function Write-HookLog($message) {
   # Small log so a misbehaving hook can be diagnosed from any agent (Claude Code, Copilot, Codex, Devin).
   # The hooks are user-level and run for every workspace, so each line says which one (cwd from the payload).
   try {
-    $log = Join-Path $env:TEMP "ai-helper-status-hooks\hook.log"
+    $log = Join-Path (Join-Path (Get-HookTempDir) "ai-helper-status-hooks") "hook.log"
     New-Item -ItemType Directory -Path (Split-Path -Parent $log) -Force | Out-Null
     if ((Test-Path $log) -and (Get-Item $log).Length -gt 100KB) { Set-Content -Path $log -Value "" }
     # Only a guess for the tag: Codex runs its own installed copy (under a .codex folder), Devin sets DEVIN_PROJECT_DIR
@@ -97,7 +114,8 @@ function Get-PayloadValue($payload, [string[]]$names) {
 
 function Normalize-ToolName([string]$toolName) {
   switch ($toolName) {
-    { $_ -in @("AskUserQuestion", "ask_user", "ask_user_question") } { return "ask_user" }   # Claude Code, Copilot, Devin
+    # Claude: AskUserQuestion, Copilot: ask_user, Devin: ask_user_question.
+    { $_ -in @("AskUserQuestion", "ask_user", "ask_user_question") } { return "ask_user" }
     { $_ -in @("ExitPlanMode", "exit_plan_mode") } { return "exit_plan_mode" }
     default { return $toolName.ToLowerInvariant() }
   }
@@ -117,9 +135,38 @@ function Test-PayloadFilter($payload, [string]$filter) {
 
       return (Normalize-ToolName $toolName) -in @("ask_user", "exit_plan_mode")
     }
+    # Devin tools that block until the user approves or refuses (a permission decision, not a question).
+    "PermissionTool" {
+      $toolName = Get-PayloadValue -payload $payload -names @("tool_name", "toolName")
+      if ([string]::IsNullOrWhiteSpace($toolName)) {
+        return $false
+      }
+
+      return (Normalize-ToolName $toolName) -in @("request_scope", "add_workspace_directory")
+    }
     "PermissionPrompt" {
+      # Claude/Copilot: Notification permission_prompt. Devin has no Notification event; its native
+      # PermissionRequest event is the equivalent.
       $notificationType = Get-PayloadValue -payload $payload -names @("notification_type", "notificationType")
-      return $notificationType -eq "permission_prompt"
+      if ($notificationType -eq "permission_prompt") {
+        return $true
+      }
+
+      # Only Devin: other tools that read these hooks (VS Code Copilot Chat) also send PermissionRequest for tools that
+      # need no decision. Claude Code and Copilot CLI are covered by the Notification above.
+      $eventName = Get-PayloadValue -payload $payload -names @("hook_event_name", "hookEventName")
+      if ($eventName -ne "PermissionRequest" -or [string]::IsNullOrWhiteSpace($env:DEVIN_PROJECT_DIR)) {
+        return $false
+      }
+
+      # A PermissionRequest for AskUserQuestion / ExitPlanMode is the question or plan dialog, which the
+      # InteractiveTool hook already reports; here it would only be a second, redundant red LED trigger.
+      $toolName = Get-PayloadValue -payload $payload -names @("tool_name", "toolName")
+      if (-not [string]::IsNullOrWhiteSpace($toolName) -and (Normalize-ToolName $toolName) -in @("ask_user", "exit_plan_mode")) {
+        return $false
+      }
+
+      return $true
     }
     "ElicitationDialog" {
       $notificationType = Get-PayloadValue -payload $payload -names @("notification_type", "notificationType")
@@ -279,7 +326,7 @@ if (Test-Path -LiteralPath $usbHelper) {
   function Get-AiHelperTransport { return "http" }
   function Find-AiHelperUsbPort { return $null }
   function Test-AiHelperDelivered([string]$Via) { return ($Via -like "*http*") }
-  function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http) {
+  function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http, [switch]$Force) {
     $ok = $false
     try { $ok = [bool](& $Http) } catch {}
     return @{ sent = $ok; via = $(if ($ok) { "http" } else { "" }); why = $(if ($ok) { "" } else { "http: unreachable" }) }
@@ -315,6 +362,15 @@ function Invoke-StatusWebhook($status) {
     }
   }
 
+  # A question (AskUserQuestion / ExitPlanMode) is also a permission request for Claude Code: a few seconds after the
+  # red "need user action" it sends a permission_prompt notification, which would turn the light to "allow action" while the
+  # question is still open. A permission prompt cannot be waiting for the user while the question is: it never replaces a
+  # recent "need user action" (any later prompt of the agent starts with "reasoning" again, so nothing stays stuck).
+  if (-not $Force -and $status -eq "allow_action" -and $parts[0] -eq "need_user_action" -and
+      (Test-Path $stateFile) -and ((Get-Item $stateFile).LastWriteTime -gt (Get-Date).AddMinutes(-5))) {
+    return "kept need_user_action"
+  }
+
   $uri = "http://172.16.1.15/button/{0}/press" -f $endpointMap[$status]
   $http = {
     try {
@@ -325,7 +381,7 @@ function Invoke-StatusWebhook($status) {
     }
   }.GetNewClosure()
 
-  $sent = Invoke-AiHelperSend -UsbLines @($status) -Http $http
+  $sent = Invoke-AiHelperSend -UsbLines @($status) -Http $http -Force:$Force
   $note = if ($sent.why) { " ($($sent.why))" } else { "" }
   if ($sent.sent) {
     Set-Content -Path $stateFile -Value ("{0}|{1}" -f $status, $sent.via) -NoNewline
@@ -342,6 +398,9 @@ function Invoke-StatusWebhook($status) {
 try {
   $payload = Read-HookPayload -raw $PayloadJson
   $script:HookCwd = Get-PayloadValue -payload $payload -names @("cwd")
+  if ([string]::IsNullOrWhiteSpace($script:HookCwd) -and -not [string]::IsNullOrWhiteSpace($env:DEVIN_PROJECT_DIR)) {
+    $script:HookCwd = $env:DEVIN_PROJECT_DIR
+  }
   if (-not (Test-PayloadFilter -payload $payload -filter $PayloadFilter)) {
     $toolName = Get-PayloadValue -payload $payload -names @("tool_name", "toolName")
     $notificationType = Get-PayloadValue -payload $payload -names @("notification_type", "notificationType")

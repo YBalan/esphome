@@ -1,12 +1,12 @@
 # Crash/restart diagnostics for the AI Helper, same set as jkbms_v2. Included only by
-# ai-helper.yaml. Everything lands in Home Assistant, so a reset can be diagnosed without
+# ai-helper-device.yaml. Everything lands in Home Assistant, so a reset can be diagnosed without
 # a serial cable. See "Crash diagnostics" in README.md.
 
 esphome:
   includes:
     - panic_capture.h
     - wdt_forensics.h
-  # Merged into the device's single on_boot automation; the priority comes from ai-helper.yaml.
+  # Merged into the device's single on_boot automation; the priority comes from ai-helper-device.yaml.
   on_boot:
     then:
       # Component the main loop was stuck in, plus the saved stacks of loopTask and the

@@ -1,8 +1,9 @@
 <#
 Installs the AI Helper Claude Code hooks at USER level (every repo + the desktop app's Code tab).
 
-  powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1           install / update
-  powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Check    report differences only (exit 1 = not in sync)
+  Windows:        powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1           install / update
+                  powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Check    report differences only (exit 1 = not in sync)
+  macOS / Linux:  pwsh -NoProfile -File install.ps1 [-Check]       (PowerShell 7: macOS 'brew install --cask powershell')
 
 What it does:
   1. copies the scripts + README that sit next to this file to <ClaudeDir>\hooks\ai-helper\
@@ -12,25 +13,56 @@ What it does:
      with ours, and every other setting is kept. A missing settings.json is created from settings-hooks.json.
   3. whatever it changes is first copied to <ClaudeDir>\backups\ai-helper-install-<time>\
 Running it again when nothing differs changes nothing. An unreadable settings.json is never touched.
-Works on Windows PowerShell 5.1 (what a fresh Windows has, and what the hook commands run). Keep this file ASCII.
+settings-hooks.json is a template: {{POWERSHELL}} and {{HOME}} become the command that runs the scripts on this OS
+(Windows: powershell.exe + $env:USERPROFILE, as before; macOS/Linux: the absolute path of pwsh, quoted for the shell, + $HOME:
+an agent started from Finder / the Dock has no Homebrew in its PATH, so a bare pwsh would never start).
+Works on Windows PowerShell 5.1 (what a fresh Windows has, and what the Windows hook commands run) and on PowerShell 7
+on Windows, macOS and Linux. Keep this file ASCII.
 #>
 param(
-  [string]$ClaudeDir = (Join-Path $env:USERPROFILE '.claude'),
+  [string]$ClaudeDir = (Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) '.claude'),
   [switch]$Check
 )
 
 $ErrorActionPreference = 'Stop'
 $src          = $PSScriptRoot
-$hooksDir     = Join-Path $ClaudeDir 'hooks\ai-helper'
+$hooksDir     = Join-Path (Join-Path $ClaudeDir 'hooks') 'ai-helper'
 $settingsPath = Join-Path $ClaudeDir 'settings.json'
 $snippetPath  = Join-Path $src 'settings-hooks.json'
 $files        = 'ai-helper-status-sync.ps1', 'ai-helper-usage-sync.ps1', 'ai-helper-usb.ps1', 'README.md'
 $ownedScript  = 'ai-helper-(status|usage)-sync\.ps1'     # a hook running one of our scripts is ours, wherever it lives
-$backupDir    = Join-Path $ClaudeDir ('backups\ai-helper-install-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$backupDir    = Join-Path (Join-Path $ClaudeDir 'backups') ('ai-helper-install-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $utf8NoBom    = New-Object System.Text.UTF8Encoding($false)
 $todo         = New-Object System.Collections.Generic.List[string]
 
 function Read-Text([string]$path) { ([IO.File]::ReadAllText($path)) -replace "`r`n", "`n" }
+
+# The hook command line of this OS. Windows keeps powershell.exe (5.1 is always there); elsewhere PowerShell 7 is pwsh,
+# by its ABSOLUTE path: an agent started from Finder / the Dock / a desktop launcher does not get the shell's PATH
+# (Homebrew's /opt/homebrew/bin is not in it), so a bare pwsh would install fine and then no hook would ever start.
+$onWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or [bool]$IsWindows
+
+# macOS / Linux: where PowerShell 7 is. The PATH entry (a stable symlink) wins over the real, possibly versioned file
+# (snap and Homebrew move that on every upgrade); then the usual install places; last, the pwsh running this installer.
+function Get-PwshPath {
+  $cmd = Get-Command pwsh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($cmd -and ([string]$cmd.Source).StartsWith('/')) { return [string]$cmd.Source }
+  foreach ($c in '/opt/homebrew/bin/pwsh', '/usr/local/bin/pwsh', '/usr/local/microsoft/powershell/7/pwsh', '/usr/bin/pwsh', '/snap/bin/pwsh') {
+    if (Test-Path -LiteralPath $c) { return $c }
+  }
+  return (Get-Process -Id $PID).Path
+}
+# one word for a POSIX shell (sh, bash, zsh): single quotes, an embedded ' becomes '\''
+function ConvertTo-ShellWord([string]$s) { return "'" + $s.Replace("'", "'\''") + "'" }
+# text that goes inside a JSON string
+function ConvertTo-JsonText([string]$s) { return $s.Replace('\', '\\').Replace('"', '\"') }
+
+function Get-SnippetText {
+  $text = Get-Content -Raw -Encoding UTF8 $snippetPath
+  if ($onWindows) { $ps = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command'; $home_ = '$env:USERPROFILE' }
+  else { $ps = (ConvertTo-ShellWord (Get-PwshPath)) + ' -NoProfile -Command'; $home_ = '$HOME' }
+  return $text.Replace('{{POWERSHELL}}', (ConvertTo-JsonText $ps)).Replace('{{HOME}}', $home_)
+}
 
 function Backup([string]$path, [string]$relative) {
   if (-not (Test-Path $path)) { return }
@@ -61,18 +93,19 @@ foreach ($f in $files) {
   $from = Join-Path $src $f
   $to   = Join-Path $hooksDir $f
   if (-not (Test-Path $from)) { throw "Missing next to install.ps1: $f" }
-  if (-not (Test-Path $to)) { $todo.Add("add     hooks\ai-helper\$f"); $copy += $f }
-  elseif ((Read-Text $from).TrimEnd() -cne (Read-Text $to).TrimEnd()) { $todo.Add("update  hooks\ai-helper\$f"); $copy += $f }
+  if (-not (Test-Path $to)) { $todo.Add("add     hooks/ai-helper/$f"); $copy += $f }
+  elseif ((Read-Text $from).TrimEnd() -cne (Read-Text $to).TrimEnd()) { $todo.Add("update  hooks/ai-helper/$f"); $copy += $f }
 }
 
 # ---- 2. settings.json ----------------------------------------------------------------------------------------
-$snippet = (Get-Content -Raw -Encoding UTF8 $snippetPath) | ConvertFrom-Json
+$snippetText = Get-SnippetText
+$snippet = $snippetText | ConvertFrom-Json
 if (-not $snippet.hooks) { throw "settings-hooks.json has no ""hooks"" block" }
 
 $createSettings = -not (Test-Path $settingsPath)
 $settingsText   = $null
 if ($createSettings) {
-  $settingsText = (Get-Content -Raw -Encoding UTF8 $snippetPath)
+  $settingsText = $snippetText
   $todo.Add('add     settings.json (new file, hooks only)')
 } else {
   try { $current = (Get-Content -Raw -Encoding UTF8 $settingsPath) | ConvertFrom-Json }
@@ -114,7 +147,7 @@ if ($createSettings) {
 if ($todo.Count -eq 0) { Write-Host "Already in sync: $ClaudeDir"; exit 0 }
 if ($Check) { $todo | ForEach-Object { Write-Host "differs: $_" }; exit 1 }
 
-foreach ($f in $copy) { Backup (Join-Path $hooksDir $f) "hooks\ai-helper\$f" }
+foreach ($f in $copy) { Backup (Join-Path $hooksDir $f) (Join-Path (Join-Path 'hooks' 'ai-helper') $f) }
 if ($settingsText) { Backup $settingsPath 'settings.json' }
 
 New-Item -ItemType Directory -Force -Path $hooksDir | Out-Null
