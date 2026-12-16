@@ -133,7 +133,7 @@ cannot redirect a COM port; a remote dev box) there is a second setup, chosen pe
 
 The board joins your WiFi and subscribes to an MQTT broker (TLS, user/password, certificate verified); the hooks publish
 each status there (`AI_HELPER_TRANSPORT=mqtt`, a dependency-free MQTT client in [`ai-helper-usb.ps1`](claude-hooks/ai-helper-usb.ps1),
-over port 8883 or WebSocket on 8884). Nothing runs in the background on the agent machine and nothing is opened inbound.
+over port 8883 or WebSocket on 8084/8884). Nothing runs in the background on the agent machine and nothing is opened inbound.
 The device accepts only the fixed command set of the USB protocol. Step by step (broker, flashing, WiFi setup AP, the
 install, troubleshooting): **[`remote/README.md`](remote/README.md)**. The package for the agent machine:
 `powershell -File tools\make-usb-installer-zip.ps1 -Remote` writes `dist/ai-helper-remote.zip`.

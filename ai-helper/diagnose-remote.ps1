@@ -4,12 +4,17 @@ diagnose-remote.bat (macOS/Linux: ./diagnose-remote.sh). It sends a Reasoning / 
 for 3 seconds). Changes nothing except that test. Windows PowerShell 5.1 or PowerShell 7 (any OS); keep this file ASCII.
 
   A. settings   AI_HELPER_TRANSPORT, the MQTT settings file
-  B. hooks      the scripts are installed, Claude Code's settings.json lists them, nothing (a managed policy) disables hooks
+  B. hooks      the scripts are installed, the agent's hook definition lists them (Claude Code: settings.json, Copilot:
+                hooks/ai-helper.json), nothing (a managed policy) disables hooks. It checks the agent that is installed
+                (Claude Code when both are), the other one is checked as well.
   C. broker     login works, the semaphore is online
   D. hook run   the installed hook script is run exactly as Claude Code runs it, and its log line is shown
   E. recent log when the hooks last fired for real (old or none = Claude Code does not run them)
 #>
-param([string]$ClaudeDir = (Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) '.claude'))
+param(
+  [string]$ClaudeDir = (Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) '.claude'),
+  [string]$CopilotDir = $(if ($env:COPILOT_HOME) { $env:COPILOT_HOME } else { Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) '.copilot' })
+)
 
 $onWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or [bool]$IsWindows
 $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
@@ -21,20 +26,31 @@ function Bad([string]$t)  { Write-Host "  [FAIL] $t" -ForegroundColor Red; $prob
 function Warn([string]$t) { Write-Host "  [warn] $t" -ForegroundColor Yellow }
 
 $hookDir = Join-Path (Join-Path $ClaudeDir 'hooks') 'ai-helper'
+$copilotHookDir = Join-Path (Join-Path $CopilotDir 'hooks') 'ai-helper'
+$copilotJson = Join-Path (Join-Path $CopilotDir 'hooks') 'ai-helper.json'
+$haveClaude = Test-Path -LiteralPath $hookDir
+$haveCopilot = Test-Path -LiteralPath $copilotHookDir
+# the agent whose hooks are exercised below: Claude Code, unless only Copilot has the hooks installed
+$agent = if ($haveClaude -or -not $haveCopilot) { 'claude' } else { 'copilot' }
+$agentName = if ($agent -eq 'copilot') { 'Copilot' } else { 'Claude Code' }
+if ($agent -eq 'copilot') { $hookDir = $copilotHookDir }
 $installedHelper = Join-Path $hookDir 'ai-helper-usb.ps1'
 # use the helper of THIS package (it has every function the checks need), and compare it with the installed one
 $helper = Join-Path (Join-Path $PSScriptRoot 'claude-hooks') 'ai-helper-usb.ps1'
 if (-not (Test-Path $helper)) { $helper = $installedHelper }
 $statusScript = Join-Path $hookDir 'ai-helper-status-sync.ps1'
-$tempDir = if ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
-$logFile = Join-Path (Join-Path $tempDir 'ai-helper-status-hooks') 'hook.log'
 # the PowerShell the hook commands start, and the $HOME expression they use
 $psHost = if ($onWindows) { 'powershell.exe' } else { 'pwsh' }
 $psArgs = if ($onWindows) { @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command') } else { @('-NoProfile', '-Command') }
 $homeExpr = if ($onWindows) { '$env:USERPROFILE' } else { '$HOME' }
 if (Test-Path $helper) { . $helper }
+# where the hooks write their log (Get-AiHelperTempDir of the helper: %TEMP%, or ~/.ai-helper/state on macOS/Linux)
+$tempDir = if (Get-Command Get-AiHelperTempDir -ErrorAction SilentlyContinue) { Get-AiHelperTempDir } elseif ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
+$logFile = Join-Path (Join-Path $tempDir 'ai-helper-status-hooks') 'hook.log'
 Write-Host "User profile: $homeDir"
-Write-Host "Claude dir  : $ClaudeDir"
+Write-Host "Claude dir  : $ClaudeDir$(if ($haveClaude) { '' } else { ' (no hooks installed there)' })"
+Write-Host "Copilot dir : $CopilotDir$(if ($haveCopilot) { '' } else { ' (no hooks installed there)' })"
+Write-Host "Checking    : $agentName"
 
 Write-Host ''; Write-Host 'A. Settings'
 $tProc = [string]$env:AI_HELPER_TRANSPORT
@@ -49,7 +65,7 @@ if (Test-Path $mqttFile) {
 } else { Bad "no MQTT settings file ($mqttFile): run install-remote.bat" }
 
 Write-Host ''; Write-Host 'B. Hooks'
-foreach ($f in 'ai-helper-status-sync.ps1', 'ai-helper-usage-sync.ps1', 'ai-helper-usb.ps1') {
+foreach ($f in $(if ($agent -eq 'claude') { @('ai-helper-status-sync.ps1', 'ai-helper-usage-sync.ps1', 'ai-helper-usb.ps1') } else { @('ai-helper-status-sync.ps1', 'ai-helper-usb.ps1') })) {
   if (Test-Path (Join-Path $hookDir $f)) { Ok "installed: $f" } else { Bad "missing: $(Join-Path $hookDir $f) (run install-remote.bat)" }
 }
 if ((Test-Path $installedHelper) -and (Test-Path $helper) -and $helper -ne $installedHelper) {
@@ -57,16 +73,24 @@ if ((Test-Path $installedHelper) -and (Test-Path $helper) -and $helper -ne $inst
   if ($h1 -ne $h2) { Bad 'the installed hook scripts are OLDER than this package: run install-remote.bat again (it updates them), then restart Claude Code' }
   else { Ok 'installed hook scripts match this package' }
 }
-$settingsPath = Join-Path $ClaudeDir 'settings.json'
+# the hook definition of the agent: Claude Code's settings.json, or Copilot's hooks/ai-helper.json
+$settingsPath = if ($agent -eq 'copilot') { $copilotJson } else { Join-Path $ClaudeDir 'settings.json' }
 if (Test-Path $settingsPath) {
   try {
-    $st = Get-Content -Raw $settingsPath | ConvertFrom-Json
+    $st = Get-Content -Raw -Encoding UTF8 $settingsPath | ConvertFrom-Json
     $events = @()
     if ($st.hooks) { foreach ($p in $st.hooks.PSObject.Properties) { if ((($p.Value | ConvertTo-Json -Depth 10) -match 'ai-helper-status-sync')) { $events += $p.Name } } }
-    if ($events.Count -gt 0) { Ok ('settings.json has AI Helper hooks for: ' + ($events -join ', ')) } else { Bad 'settings.json has no AI Helper hooks: run install-remote.bat' }
+    if ($events.Count -gt 0) { Ok ("$(Split-Path -Leaf $settingsPath) has AI Helper hooks for: " + ($events -join ', ')) } else { Bad "$(Split-Path -Leaf $settingsPath) has no AI Helper hooks: run install-remote.bat" }
     if ($st.PSObject.Properties['disableAllHooks'] -and $st.disableAllHooks) { Bad 'settings.json has "disableAllHooks": true' }
   } catch { Bad "settings.json is not valid JSON: $($_.Exception.Message)" }
-} else { Bad "no settings.json at $settingsPath" }
+} else { Bad "no hook definition at $settingsPath (run install-remote.bat)" }
+if ($haveClaude -and $haveCopilot) {
+  # both agents have hooks: the other one is only checked for presence
+  foreach ($f in 'ai-helper-status-sync.ps1', 'ai-helper-usb.ps1') {
+    if (Test-Path (Join-Path $copilotHookDir $f)) { Ok "Copilot: installed $f" } else { Bad "Copilot: missing $(Join-Path $copilotHookDir $f)" }
+  }
+  if ((Test-Path $copilotJson) -and ((Get-Content -Raw -Encoding UTF8 $copilotJson) -match 'ai-helper-status-sync')) { Ok 'Copilot: hooks/ai-helper.json lists the AI Helper hooks' } else { Bad 'Copilot: hooks/ai-helper.json is missing or has no AI Helper hooks' }
+}
 if ($onWindows -and $env:PSModulePath -match 'PowerShell\\7') { Warn 'Claude Code was started from PowerShell 7 (its PSModulePath leaks into the hooks). The hooks no longer depend on it; this is only a note.' }
 # project-level or local settings of the folder you work in can override; managed (company) policy can switch hooks off
 $managed = if ($onWindows) { @("$env:ProgramData\ClaudeCode\managed-settings.json", "$env:ProgramFiles\ClaudeCode\managed-settings.json", "$env:ProgramData\ClaudeCode\managed-settings.d") }
@@ -104,10 +128,10 @@ function Get-NewLogLines([int]$Before) {
   return @($all | Select-Object -Skip $Before)
 }
 
-Write-Host ''; Write-Host 'D. Run the hook the way Claude Code runs it (the light should show Reasoning for 3 s)'
+Write-Host ''; Write-Host "D. Run the hook script the way $agentName runs it (the light should show Reasoning for 3 s)"
 if (Test-Path $statusScript) {
   $before = @(if (Test-Path $logFile) { Get-Content $logFile }).Count
-  $cmd = '$payload=[Console]::In.ReadToEnd(); & (Join-Path ' + $homeExpr + ' .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode reasoning -Force -PayloadJson $payload; exit 0'
+  $cmd = '$payload=[Console]::In.ReadToEnd(); & ' + "'" + ($statusScript -replace "'", "''") + "'" + ' -Mode reasoning -Force -PayloadJson $payload; exit 0'
   '{}' | & $psHost @psArgs $cmd
   $new = @(Get-NewLogLines $before)
   if ($new.Count -gt 0) {
@@ -118,9 +142,12 @@ if (Test-Path $statusScript) {
   '{}' | & $psHost @psArgs ($cmd -replace '-Mode reasoning', '-Mode idle')
 }
 
-Write-Host ''; Write-Host 'D2. Run the hook command from settings.json through the shell Claude Code uses (Git Bash on Windows, sh elsewhere)'
+Write-Host ''; Write-Host "D2. Run the hook command of the $agentName hook definition the way $agentName runs it"
 $bash = $null
-if ($onWindows) {
+if ($agent -eq 'copilot') {
+  # Copilot runs the "powershell" field with PowerShell on Windows and the "bash" field with a shell elsewhere
+  $bash = if ($onWindows) { $psHost } else { '/bin/sh' }
+} elseif ($onWindows) {
   foreach ($cand in @($env:CLAUDE_CODE_GIT_BASH_PATH, "$env:ProgramFiles\Git\bin\bash.exe", "${env:ProgramFiles(x86)}\Git\bin\bash.exe", "$env:LOCALAPPDATA\Programs\Git\bin\bash.exe")) {
     if ($cand -and (Test-Path $cand)) { $bash = $cand; break }
   }
@@ -128,15 +155,20 @@ if ($onWindows) {
 $realCmd = $null
 # the entry of this package (settings.json may hold other UserPromptSubmit hooks of the user, in any order)
 try {
-  $realCmd = @($st.hooks.UserPromptSubmit | ForEach-Object { $_.hooks } | ForEach-Object { [string]$_.command } |
-               Where-Object { $_ -like '*ai-helper-status-sync.ps1*' })[0]
+  if ($agent -eq 'copilot') {
+    $field = if ($onWindows) { 'powershell' } else { 'bash' }
+    $realCmd = @($st.hooks.UserPromptSubmit | ForEach-Object { [string]$_.$field } | Where-Object { $_ -like '*ai-helper-status-sync.ps1*' })[0]
+  } else {
+    $realCmd = @($st.hooks.UserPromptSubmit | ForEach-Object { $_.hooks } | ForEach-Object { [string]$_.command } |
+                 Where-Object { $_ -like '*ai-helper-status-sync.ps1*' })[0]
+  }
 } catch {}
 if (-not $bash) { Warn 'no shell found (Windows: Git Bash); Claude Code then starts hook commands another way. Skipped.' }
-elseif (-not $realCmd) { Warn 'no UserPromptSubmit hook found in settings.json. Skipped.' }
+elseif (-not $realCmd) { Warn "no UserPromptSubmit hook of AI Helper found in the $agentName hook definition. Skipped." }
 else {
   $before2 = @(if (Test-Path $logFile) { Get-Content $logFile }).Count
-  $env:CLAUDECODE = '1'; $env:CLAUDE_PROJECT_DIR = (Get-Location).Path
-  '{}' | & $bash -c $realCmd
+  if ($agent -eq 'claude') { $env:CLAUDECODE = '1'; $env:CLAUDE_PROJECT_DIR = (Get-Location).Path }
+  if ($agent -eq 'copilot' -and $onWindows) { '{}' | & $psHost -NoProfile -ExecutionPolicy Bypass -Command $realCmd } else { '{}' | & $bash -c $realCmd }
   Remove-Item Env:CLAUDECODE, Env:CLAUDE_PROJECT_DIR -ErrorAction SilentlyContinue
   $new2 = @(Get-NewLogLines $before2)
   if ($new2.Count -gt 0) {
@@ -146,7 +178,7 @@ else {
   Start-Sleep -Seconds 2
 }
 
-Write-Host ''; Write-Host 'E. When did Claude Code last run the hooks for real?'
+Write-Host ''; Write-Host "E. When did $agentName last run the hooks for real?"
 if (Test-Path $logFile) {
   $real = @($logBeforeProbes | Select-Object -Last 6)
   if ($real.Count -gt 0) { $real | ForEach-Object { Write-Host "  $_" } } else { Write-Host '  (nothing before this check ran: the agent has not run the hooks yet)' }
@@ -154,11 +186,11 @@ if (Test-Path $logFile) {
 } else { Warn "no hook.log yet at $logFile" }
 
 # the checks above leave the light on Reasoning (the Git Bash run); put it back to Idle
-if (Test-Path $statusScript) { '{}' | & $psHost @psArgs ('$payload=[Console]::In.ReadToEnd(); & (Join-Path ' + $homeExpr + ' .claude/hooks/ai-helper/ai-helper-status-sync.ps1) -Mode idle -Force -PayloadJson $payload; exit 0') }
+if (Test-Path $statusScript) { '{}' | & $psHost @psArgs ('$payload=[Console]::In.ReadToEnd(); & ' + "'" + ($statusScript -replace "'", "''") + "'" + ' -Mode idle -Force -PayloadJson $payload; exit 0') }
 
 Write-Host ''
 if ($problems.Count -eq 0) {
-  Write-Host 'Everything on this machine looks right. If the light still does not follow Claude Code:' -ForegroundColor Green
+  Write-Host "Everything on this machine looks right. If the light still does not follow $agentName`:" -ForegroundColor Green
   Write-Host '  1. Fully restart Claude Code (hooks are read at session start) and send a prompt; run this check again and look at part E:'
   Write-Host '     a line with a time after your prompt means Claude Code ran the hook. No new line = Claude Code is not running user hooks'
   Write-Host '     (different user profile, a project setting overriding them, or a policy). In Claude Code type /hooks to see what it loaded.'

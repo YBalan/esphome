@@ -28,7 +28,7 @@ hook command and a few OS details differ, and the installer picks them:
 | the board's port | found through the registry (`COMn`) | macOS `/dev/cu.usbmodem*` (found with `ioreg`), Linux `/dev/ttyACM*` (found in `/sys`); VID 303A, PID 1001 |
 | stored transport setting | `setx AI_HELPER_TRANSPORT` (user variable) | `~/.ai-helper/transport` (first line; also read on Windows) |
 | MQTT password in `~/.ai-helper/mqtt.json` | DPAPI (this user, this PC) | `plain:` text in a file with mode 600 |
-| log / state | `%TEMP%\ai-helper-status-hooks\` | `$TMPDIR/ai-helper-status-hooks/` (or `/tmp`) |
+| log / state | `%TEMP%\ai-helper-status-hooks\` | `~/.ai-helper/state/ai-helper-status-hooks/` (private, mode 700; not the shared `/tmp`) |
 
 Unix limits: the Claude usage gauge (`ai-helper-usage-sync.ps1`) reads `~/.claude/.credentials.json`, but macOS keeps the Claude Code login in the
 Keychain, so there the gauge stays untouched. The macOS and Linux port discovery was tested on Linux only with a pseudo-terminal pair
@@ -54,7 +54,7 @@ Event mapping in `~/.claude/settings.json`:
 | `PreToolUse` (matcher `AskUserQuestion\|ExitPlanMode\|ask_user\|ask_user_question\|exit_plan_mode`) | status `need_user_action` |
 | `PreToolUse` (matcher `request_scope\|add_workspace_directory`; Devin permission tools) | status `allow_action` |
 | `PostToolUse` | status `reasoning` |
-| `PermissionRequest` (Devin-specific; Claude Code also has this event) | status `allow_action` |
+| `PermissionRequest` (**Devin only**: the script ignores it unless `DEVIN_PROJECT_DIR` is set; Claude Code and Copilot use `Notification` above) | status `allow_action` |
 | `Notification` `permission_prompt` (Claude/Copilot; Devin has no `Notification`) | status `allow_action` |
 | `Notification` `elicitation_dialog` | status `need_user_action` |
 | `Stop` | status `classify-stop`, plus usage sync |
@@ -71,7 +71,7 @@ exits without touching the device status when it does not match:
 - `PermissionTool` needs `tool_name` to be `request_scope` or `add_workspace_directory`: Devin tools that wait
   for the user to approve or refuse, so they are `allow_action`, not `need_user_action`.
 - `PermissionPrompt` needs `notification_type`/`notificationType` = `permission_prompt` (Claude, Copilot)
-  **or** `hook_event_name` = `PermissionRequest` (Devin).
+  **or** `hook_event_name` = `PermissionRequest` **and** the session is Devin (`DEVIN_PROJECT_DIR` is set; VS Code Copilot Chat also sends that event for tools that need no decision).
 - `ElicitationDialog` needs `notification_type`/`notificationType` = `elicitation_dialog`.
 - `None` (the default, used by `UserPromptSubmit`, `PostToolUse` and `Stop`) accepts every payload.
 - Copilot CLI's `preToolUse` payload has no `toolName`; it sends `toolCalls: [{name, args}]`. The filter

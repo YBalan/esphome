@@ -19,7 +19,7 @@
 #   {"host":"...","port":8883,"username":"...","password":"<see below>","base":"ai-helper/<id>"}
 #   password: on Windows the hex of a DPAPI blob for this user (ConvertTo-AiHelperProtectedText), useless on another PC or
 #   user; on macOS/Linux "plain:<text>" in a file only its owner can read (mode 600), written by install-remote.
-#   Optional: "transport":"wss" (MQTT over WebSocket, default port 8884, "wsPath":"/mqtt") for networks that block 8883.
+#   Optional: "transport":"wss" (MQTT over WebSocket, default port 8084, "wsPath":"/mqtt") for networks that block 8883.
 # AI_HELPER_USB_SERIAL (environment, optional): the board's USB serial number (its MAC, any separators, e.g.
 #   34:CD:B0:D1:2E:5C) to use one specific board when several ESP32 boards with native USB are plugged in.
 #
@@ -37,10 +37,22 @@ function Get-AiHelperHome {
   return [Environment]::GetFolderPath('UserProfile')
 }
 
-# %TEMP% on Windows, $TMPDIR (macOS) or /tmp (Linux). Same directory the hook scripts always used on Windows.
+# Where the hooks keep their state, log and caches. Windows: %TEMP%, which is private to the user. macOS/Linux: NOT /tmp
+# (shared by every account, so another user could pre-create the directory with symlinks to files of the hook user) but
+# ~/.ai-helper/state, created with mode 700.
 function Get-AiHelperTempDir {
-  if ($env:TEMP) { return $env:TEMP }
-  return [IO.Path]::GetTempPath()
+  if ($script:AiHelperWindows) {
+    if ($env:TEMP) { return $env:TEMP }
+    return [IO.Path]::GetTempPath()
+  }
+  $parent = Get-AiHelperDataDir
+  $dir = Join-Path $parent 'state'
+  try {
+    foreach ($d in @($parent, $dir)) {
+      if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null; Set-AiHelperPrivateFile $d $true }
+    }
+  } catch {}
+  return $dir
 }
 
 function Get-AiHelperDataDir { Join-Path (Get-AiHelperHome) '.ai-helper' }
@@ -127,7 +139,8 @@ function Find-AiHelperUsbPort {
   return $null
 }
 
-# macOS: the board is /dev/cu.usbmodem*. Walks the text of `ioreg -p IOUSB -l -w0` (a tree: each node prints its properties,
+# macOS: the board is /dev/cu.usbmodem*. Walks the text of `ioreg -p IOService -l -w0` (the IOUSB plane does not hold the
+# serial-port nodes on recent macOS versions; IOService has the USB device with its IOCalloutDevice below it; a tree: each node prints its properties,
 # then its children, and `+-o` marks a node) and returns the IOCalloutDevice below the USB device with VID 0x303A / PID
 # 0x1001 (decimal 12346 / 4097), or $null. With $Wanted (hex digits of the USB serial number) only that board counts.
 function ConvertFrom-AiHelperIoreg([string[]]$Lines, [string]$Wanted) {
@@ -159,7 +172,7 @@ function Find-AiHelperUsbPortUnix {
     $wanted = ([string]$env:AI_HELPER_USB_SERIAL) -replace '[^0-9A-Fa-f]', ''
     if ($script:AiHelperMac) {
       if (-not (Test-Path -LiteralPath '/usr/sbin/ioreg')) { return $null }
-      $lines = @(& /usr/sbin/ioreg -p IOUSB -l -w0 2>$null)
+      $lines = @(& /usr/sbin/ioreg -p IOService -l -w0 2>$null)
       $port = ConvertFrom-AiHelperIoreg $lines $wanted
       if ($port -and (Test-Path -LiteralPath $port)) { return $port }
       return $null
@@ -261,9 +274,13 @@ function ConvertFrom-AiHelperProtectedText([string]$Hex) {
 }
 
 # macOS/Linux: only the owner may read the file (Windows files are protected by DPAPI instead). No-op on Windows.
+# Throws when the permissions cannot be set, so a caller never goes on to write a secret into an open file or directory.
 function Set-AiHelperPrivateFile([string]$Path, [bool]$Directory = $false) {
   if ($script:AiHelperWindows) { return }
-  try { & chmod $(if ($Directory) { '700' } else { '600' }) $Path 2>$null } catch {}
+  $mode = if ($Directory) { '700' } else { '600' }
+  $failed = $false
+  try { & chmod $mode $Path 2>$null; $failed = ($LASTEXITCODE -ne 0) } catch { $failed = $true }
+  if ($failed) { throw "Cannot restrict the permissions of $Path (chmod $mode failed)" }
 }
 
 # Returns $null when the settings cannot be used; $script:AiHelperMqttError then says why (it ends up in hook.log).
@@ -273,14 +290,14 @@ function Get-AiHelperMqttConfig {
   if (-not $path) { $path = Join-Path (Get-AiHelperDataDir) 'mqtt.json' }
   if (-not (Test-Path -LiteralPath $path)) { $script:AiHelperMqttError = "file not found: $path"; return $null }
   try {
-    $c = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
+    $c = Get-Content -Raw -Encoding UTF8 -LiteralPath $path | ConvertFrom-Json
     if (-not $c.host -or -not $c.base) { $script:AiHelperMqttError = 'host or base missing in the file'; return $null }
     $password = ''
     if ($c.password) { $password = ConvertFrom-AiHelperProtectedText ([string]$c.password) }
     $wss = ([string]$c.transport).ToLowerInvariant() -eq 'wss'
     return @{
       host = [string]$c.host; wss = $wss
-      port = $(if ($c.port) { [int]$c.port } elseif ($wss) { 8884 } else { 8883 })
+      port = $(if ($c.port) { [int]$c.port } elseif ($wss) { 8084 } else { 8883 })
       path = $(if ($c.wsPath) { [string]$c.wsPath } else { '/mqtt' })
       username = [string]$c.username; password = $password; base = ([string]$c.base).Trim('/')
     }
@@ -453,12 +470,39 @@ function Get-AiHelperMqttCacheName($cfg) {
 # that was published to this destination less than 10 minutes ago is not sent again; a status is skipped only when the
 # same word went out less than 5 seconds ago (a burst of hooks), because the retained status can be changed from other
 # places (the board, another machine). Every entry has its own time, and only what was really published is refreshed.
-function Send-AiHelperMqtt([string[]]$Lines, [int]$TimeoutMs = 4000) {
+# -Force publishes everything, whatever was published before. Hooks run in parallel processes, each with its own
+# connection, so the publishes of statuses are done one at a time (a named mutex), and a status that a newer hook has
+# already asked for while this one waited is dropped: a slow "reasoning" can no longer land after a later "done".
+function Send-AiHelperMqtt([string[]]$Lines, [int]$TimeoutMs = 4000, [switch]$Force) {
   $cfg = Get-AiHelperMqttConfig
   if (-not $cfg) { return @{ ok = $false; detail = "no mqtt config ($script:AiHelperMqttError; home=$(Get-AiHelperHome))" } }
   $channel = $null
+  $mutex = $null
+  $locked = $false
   try {
-    $cacheFile = Join-Path (Join-Path (Get-AiHelperTempDir) 'ai-helper-status-hooks') (Get-AiHelperMqttCacheName $cfg)
+    $cacheName = Get-AiHelperMqttCacheName $cfg
+    $dir = Join-Path (Get-AiHelperTempDir) 'ai-helper-status-hooks'
+    $cacheFile = Join-Path $dir $cacheName
+    $seqFile = Join-Path $dir ($cacheName -replace '^mqtt-last-', 'mqtt-seq-')
+    $stamp = [DateTime]::UtcNow.Ticks
+    $hasStatus = $false
+    foreach ($l in $Lines) { if ((Get-AiHelperMqttCacheKey $l) -eq 'status') { $hasStatus = $true } }
+    if ($hasStatus) {
+      try { New-Item -ItemType Directory -Path $dir -Force | Out-Null; Set-Content -LiteralPath $seqFile -Value $stamp -NoNewline } catch {}
+    }
+    try {
+      $mutex = New-Object System.Threading.Mutex($false, ('Global\ai-helper-mqtt-' + ($cacheName -replace '^mqtt-last-|\.txt$', '')))
+      try { $locked = $mutex.WaitOne(3000) } catch [System.Threading.AbandonedMutexException] { $locked = $true }
+    } catch {}
+    if ($hasStatus) {
+      # a newer status request exists: this one is out of date
+      $newest = 0L
+      try { [void][long]::TryParse(([string](Get-Content -LiteralPath $seqFile -Raw -ErrorAction Stop)).Trim(), [ref]$newest) } catch {}
+      if ($newest -gt $stamp) {
+        $Lines = @($Lines | Where-Object { (Get-AiHelperMqttCacheKey $_) -ne 'status' })
+        if ($Lines.Count -eq 0) { return @{ ok = $true; detail = 'superseded by a newer status' } }
+      }
+    }
     $now = [long][math]::Floor(((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds)
     $maxAge = @{ usage = 600; source = 600; status = 5 }
     $last = @{}       # key -> @{ time = epoch seconds; line = text }
@@ -471,7 +515,7 @@ function Send-AiHelperMqtt([string[]]$Lines, [int]$TimeoutMs = 4000) {
     foreach ($l in $Lines) {
       $k = Get-AiHelperMqttCacheKey $l
       $e = $last[$k]
-      if ($e -and $e.line -ceq $l -and ($now - $e.time) -lt $maxAge[$k]) { continue }
+      if (-not $Force -and $e -and $e.line -ceq $l -and ($now - $e.time) -lt $maxAge[$k]) { continue }
       $m = ConvertTo-AiHelperMqttMessage $l $cfg.base
       if ($m) { $messages += , @($l, $m) }
     }
@@ -503,18 +547,19 @@ function Send-AiHelperMqtt([string[]]$Lines, [int]$TimeoutMs = 4000) {
     return @{ ok = $false; detail = "mqtt error: $($e.Message)" }
   } finally {
     if ($channel) { try { & $channel.close } catch {} }
+    if ($mutex) { if ($locked) { try { $mutex.ReleaseMutex() } catch {} }; $mutex.Dispose() }
   }
 }
 
 # Delivers one update over the transports AI_HELPER_TRANSPORT asks for. $Http is a script block that returns
 # $true when the webhook call worked. Returns @{ sent = bool; via = 'usb'|'http'|'mqtt'|'usb+http'|''; why = text }.
-function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http) {
+function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http, [switch]$Force) {
   $mode = Get-AiHelperTransport
   $via = New-Object System.Collections.Generic.List[string]
   $why = New-Object System.Collections.Generic.List[string]
 
   if ($mode -eq 'mqtt') {
-    $mq = Send-AiHelperMqtt -Lines $UsbLines
+    $mq = Send-AiHelperMqtt -Lines $UsbLines -Force:$Force
     if ($mq.ok) { $via.Add('mqtt') } else { $why.Add("mqtt: $($mq.detail)") }
   }
 

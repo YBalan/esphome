@@ -138,7 +138,8 @@ if (-not $keep) {
   if (-not $Username) { $Username = Read-Host "Name of the DEVICE user you created on the broker (e.g. semaphore)" }
   if (-not $Password) { $Password = Read-Host 'Password of that user' -AsSecureString }
   $Broker = $Broker.Trim() -replace '^(mqtts?|ssl|tls|https?)://', '' -replace '[:/].*$', ''
-  if ($Broker -notmatch '^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$') { Stop-Here "'$Broker' is not a broker address." }
+  # a host name or an IPv4 address (a broker without a name); the certificate is checked by the login test below
+  if ($Broker -notmatch '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$') { Stop-Here "'$Broker' is not a broker address." }
   $plain = (New-Object System.Net.NetworkCredential('', $Password)).Password
   if (-not $Username -or -not $plain) { Stop-Here 'User name and password are required.' }
   if ($plain -match '[\r\n]') { Stop-Here 'The password must be on one line.' }

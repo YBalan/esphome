@@ -101,7 +101,7 @@ Give Claude Code on the WorkSpace any task. The light goes to Reasoning, and to 
 | `esphome` is not recognized | You do not need it: use `flash-remote.bat`. (The "ESPHome Device Builder" app does not add that command. To run ESPHome by hand: `python -m pip install esphome`, then `python -m esphome ...`.) |
 | `flash-remote.bat`: "Python is not installed" or "Python 3.12 or newer is needed" | Run `winget install Python.Python.3.13` and open a new window. |
 | `flash-remote.bat`: "No ESP32-C3 board found" | Plug the board in with a data cable (some cables only charge). |
-| Step 4 test says `connect ... timed out` | The WorkSpace blocks the broker's port. The installer already tries port 8884 (WebSocket) too. Check yourself: `Test-NetConnection <broker address> -Port 8883`. If both are blocked, ask your IT to allow the broker address. |
+| Step 4 test says `connect ... timed out` | The WorkSpace blocks the broker's port. The installer already tries the WebSocket ports 8084 (EMQX) and 8884 too. Check yourself: `Test-NetConnection <broker address> -Port 8883`. If both are blocked, ask your IT to allow the broker address. |
 | `bad user name or password` / `not authorized` | Wrong `hooks` user or password in step 4. Run `install-remote.bat` again. |
 | Step 4 prints `the semaphore is OFFLINE` or `could not confirm` | The board is not connected to the broker under this topic base: no WiFi (step 3), or `flash-remote.bat` got a wrong broker address (it now checks the login before flashing), or a different topic base. |
 | Test says published but the light stays dark | The board: is it on WiFi (step 3; its page `http://ai-semaphore-usb.local/` opens)? Is the topic base exactly the one from step 2? Run `flash-remote.bat` again and keep the saved values. |

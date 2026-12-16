@@ -36,10 +36,21 @@ function Read-HookPayload([string]$raw) {
   }
 }
 
-# %TEMP% on Windows, $TMPDIR / /tmp on macOS and Linux (this script runs on Windows PowerShell 5.1 and PowerShell 7).
+# %TEMP% on Windows (private to the user). On macOS/Linux ~/.ai-helper/state with mode 700, not the shared /tmp, where
+# another account could plant symlinks (this script runs on Windows PowerShell 5.1 and PowerShell 7).
 function Get-HookTempDir {
-  if ($env:TEMP) { return $env:TEMP }
-  return [IO.Path]::GetTempPath()
+  if (($PSVersionTable.PSVersion.Major -lt 6) -or [bool]$IsWindows) {
+    if ($env:TEMP) { return $env:TEMP }
+    return [IO.Path]::GetTempPath()
+  }
+  $parent = Join-Path $(if ($env:HOME) { $env:HOME } else { [Environment]::GetFolderPath('UserProfile') }) ".ai-helper"
+  $dir = Join-Path $parent "state"
+  try {
+    foreach ($d in @($parent, $dir)) {
+      if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null; & chmod 700 $d 2>$null }
+    }
+  } catch {}
+  return $dir
 }
 
 function Get-StateFile {
@@ -137,8 +148,10 @@ function Test-PayloadFilter($payload, [string]$filter) {
         return $true
       }
 
+      # Only Devin: other tools that read these hooks (VS Code Copilot Chat) also send PermissionRequest for tools that
+      # need no decision. Claude Code and Copilot CLI are covered by the Notification above.
       $eventName = Get-PayloadValue -payload $payload -names @("hook_event_name", "hookEventName")
-      if ($eventName -ne "PermissionRequest") {
+      if ($eventName -ne "PermissionRequest" -or [string]::IsNullOrWhiteSpace($env:DEVIN_PROJECT_DIR)) {
         return $false
       }
 
@@ -309,7 +322,7 @@ if (Test-Path -LiteralPath $usbHelper) {
   function Get-AiHelperTransport { return "http" }
   function Find-AiHelperUsbPort { return $null }
   function Test-AiHelperDelivered([string]$Via) { return ($Via -like "*http*") }
-  function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http) {
+  function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http, [switch]$Force) {
     $ok = $false
     try { $ok = [bool](& $Http) } catch {}
     return @{ sent = $ok; via = $(if ($ok) { "http" } else { "" }); why = $(if ($ok) { "" } else { "http: unreachable" }) }
@@ -364,7 +377,7 @@ function Invoke-StatusWebhook($status) {
     }
   }.GetNewClosure()
 
-  $sent = Invoke-AiHelperSend -UsbLines @($status) -Http $http
+  $sent = Invoke-AiHelperSend -UsbLines @($status) -Http $http -Force:$Force
   $note = if ($sent.why) { " ($($sent.why))" } else { "" }
   if ($sent.sent) {
     Set-Content -Path $stateFile -Value ("{0}|{1}" -f $status, $sent.via) -NoNewline

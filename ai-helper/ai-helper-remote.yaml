@@ -52,6 +52,18 @@ mqtt:
   # Like the WiFi and API settings of this project: never reboot because the broker is unreachable for a while; the
   # client reconnects by itself.
   reboot_timeout: 0s
+  on_connect:
+    # No retained status may arrive (nothing was ever published): then a status changed while offline is sent here.
+    - delay: 5s
+    - lambda: |-
+        if (!id(remote_pending_status).empty() && id(mqtt_client)->is_connected()) {
+          const std::string pending = id(remote_pending_status);
+          id(remote_pending_status).clear();
+          if (id(mqtt_client)->publish("${mqtt_base}/status", pending, 1, true)) {
+            id(remote_last_status) = pending;
+            ESP_LOGI("remote", "status %s (changed while offline) published", pending.c_str());
+          }
+        }
   on_message:
     - topic: ${mqtt_base}/status
       qos: 1
@@ -63,6 +75,17 @@ mqtt:
               return;
             }
             ESP_LOGI("remote", "status %s", x.c_str());
+            if (!id(remote_pending_status).empty()) {
+              // The board changed its own status while it was offline (e.g. the Done timer went to Idle): that is newer
+              // than the retained value being replayed now, so it goes to the broker instead of being overwritten.
+              const std::string pending = id(remote_pending_status);
+              id(remote_pending_status).clear();
+              if (id(mqtt_client)->publish("${mqtt_base}/status", pending, 1, true)) {
+                id(remote_last_status) = pending;
+                ESP_LOGI("remote", "status %s (changed while offline) kept and published", pending.c_str());
+                return;
+              }
+            }
             // remember what the broker holds (as the lower-case word of the option), so applying it below is not
             // published back by the select's on_value
             id(remote_last_status) = option;
@@ -91,7 +114,8 @@ mqtt:
       then:
         - lambda: |-
             bool valid = !x.empty() && x.size() <= 32;
-            for (char c : x) valid = valid && (std::isalnum((unsigned char) c) || c == ' ' || c == '.' || c == '_' || c == '+' || c == '-');
+            // printable text of any kind (the USB text entity takes the same), no control characters
+            for (char c : x) valid = valid && !std::iscntrl((unsigned char) c);
             if (!valid) {
               ESP_LOGW("remote", "source: payload dropped");
               return;
@@ -108,19 +132,30 @@ globals:
   - id: remote_last_status
     type: std::string
     initial_value: '""'
+  # A status the board changed to while MQTT was down (published, or kept against the retained replay, once it is back).
+  - id: remote_pending_status
+    type: std::string
+    initial_value: '""'
 
 select:
   - id: !extend sem_ai_status_select
     on_value:
-      # A change made on the device itself goes to the broker as the new retained status. Changes that came from the
-      # broker, and the value restored at boot (not connected yet), are not published.
+      # A change made on the device itself goes to the broker as the new retained status; made while MQTT is down, it is
+      # remembered and goes out after the reconnect. Changes that came from the broker and the value restored at boot are
+      # not published.
       - lambda: |-
           std::string word(x);
           for (char &c : word) c = (c == ' ') ? '_' : (char) std::tolower((unsigned char) c);
           // only the statuses the hooks send; Custom1/Custom2 are device-local
           if (word == "custom1" || word == "custom2" || ai_helper::usb_serial::status_option_for(word) == nullptr) return;
-          if (word == id(remote_last_status) || !id(mqtt_client)->is_connected()) return;
+          if (word == id(remote_last_status)) return;
+          if (!id(mqtt_client)->is_connected()) {
+            // the first seconds after boot are the restored value, not a change
+            if (millis() > 20000) id(remote_pending_status) = word;
+            return;
+          }
           if (id(mqtt_client)->publish("${mqtt_base}/status", word, 1, true)) {
+            id(remote_pending_status).clear();
             id(remote_last_status) = word;
             ESP_LOGI("remote", "status %s published to the broker", word.c_str());
           }

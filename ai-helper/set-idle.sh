@@ -13,7 +13,7 @@ if ! command -v pwsh >/dev/null 2>&1; then
 fi
 # -PayloadJson '{}' matters: without a payload the script waits for hook input on stdin (forever in a terminal)
 pwsh -NoProfile -File "$S" -Mode idle -Force -PayloadJson '{}'
-LOG="${TMPDIR:-/tmp}/ai-helper-status-hooks/hook.log"
+LOG="$HOME/.ai-helper/state/ai-helper-status-hooks/hook.log"
 LAST="$(tail -n 1 "$LOG" 2>/dev/null)"
 case "$LAST" in
   *result=sent*) echo "Idle sent." ;;

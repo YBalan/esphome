@@ -17,7 +17,7 @@ changed; -NoTest skips that check):
   2. writes ~/.ai-helper/mqtt.json; on Windows the password is encrypted with DPAPI for this user (it cannot be read on
      another PC or by another user), on macOS/Linux the file is mode 600 (only you can read it)
   3. selects the mqtt transport: AI_HELPER_TRANSPORT=mqtt for your user (Windows) or ~/.ai-helper/transport (macOS/Linux)
-  4. checks the broker port (8883 TLS; if that is blocked it tries MQTT over WebSocket on 8884), then publishes
+  4. checks the broker port (8883 TLS; if that is blocked it tries MQTT over WebSocket on 8084, then 8884), then publishes
      Reasoning for 3 seconds and Idle, so you can watch the light
 Use the PUBLISH-ONLY credential of the broker here, not the device's.
 Runs on Windows PowerShell 5.1 and PowerShell 7 (Windows, macOS, Linux). Keep this file ASCII.
@@ -79,14 +79,16 @@ function Test-Port([string]$hostName, [int]$port) {
   } catch { return $false } finally { $tcp.Close() }
 }
 
-# transport: explicit choice, else 8883 if reachable, else WebSocket on 8884
+# transport: explicit choice, else 8883 if reachable, else WebSocket (8084 is EMQX's port, 8884 other brokers')
+$wssPort = 0
 if (-not $Transport) {
   Write-Host "Checking $Broker ..."
   if (Test-Port $Broker 8883) { $Transport = 'tls' }
-  elseif (Test-Port $Broker 8884) { $Transport = 'wss'; Write-Host 'Port 8883 is blocked here; using MQTT over WebSocket (8884).' }
-  else { $Transport = 'tls'; Write-Host "WARNING: neither port 8883 nor 8884 of $Broker is reachable from this machine (firewall, proxy, wrong host?). Continuing; the test below will say more." }
+  elseif (Test-Port $Broker 8084) { $Transport = 'wss'; $wssPort = 8084; Write-Host 'Port 8883 is blocked here; using MQTT over WebSocket (8084).' }
+  elseif (Test-Port $Broker 8884) { $Transport = 'wss'; $wssPort = 8884; Write-Host 'Port 8883 is blocked here; using MQTT over WebSocket (8884).' }
+  else { $Transport = 'tls'; Write-Host "WARNING: none of the ports 8883, 8084, 8884 of $Broker is reachable from this machine (firewall, proxy, wrong host?). Continuing; the test below will say more." }
 }
-if ($Port -eq 0) { $Port = if ($Transport -eq 'wss') { 8884 } else { 8883 } }
+if ($Port -eq 0) { $Port = if ($wssPort) { $wssPort } elseif ($Transport -eq 'wss') { 8084 } else { 8883 } }
 
 . $helper
 
@@ -115,11 +117,12 @@ foreach ($a in $(if ($NoHooks) { @() } else { $Agents })) {
 
 # 2. settings (password encrypted for this user with DPAPI, via .NET: see ConvertTo-AiHelperProtectedText)
 New-Item -ItemType Directory -Force -Path $configDir | Out-Null
-Set-AiHelperPrivateFile $configDir $true
+Set-AiHelperPrivateFile $configDir $true     # throws when it cannot: no password is written then
 $settings = [ordered]@{ host = $Broker; port = $Port; username = $Username; password = (ConvertTo-AiHelperProtectedText $plainPassword); base = $Base }
 if ($Transport -eq 'wss') { $settings.transport = 'wss' }
+# macOS/Linux: the (empty) file is made private first, the password is written into it afterwards
+if (-not $onWindows) { [IO.File]::WriteAllText($configFile, '', (New-Object System.Text.UTF8Encoding($false))); Set-AiHelperPrivateFile $configFile }
 [IO.File]::WriteAllText($configFile, ($settings | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
-Set-AiHelperPrivateFile $configFile
 Write-Host ""
 if ($onWindows) { Write-Host "MQTT settings written to $configFile (password encrypted for $env:USERNAME)." }
 else { Write-Host "MQTT settings written to $configFile (readable only by you: mode 600)." }
