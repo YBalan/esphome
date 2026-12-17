@@ -336,6 +336,68 @@
       }
     },
     {
+      "label": "AI Helper: test Unix install + hooks in Docker (macOS zip)",
+      "detail": "Builds the macOS zip, unpacks it as a normal user in a PowerShell 7 Linux container (Docker Desktop / the daemon of the Docker extension), runs install-usb.command, runs every installed hook command with the empty environment of an app started from Finder, and drives the USB transport against a fake semaphore on a pseudo-terminal. Needs a running Docker daemon in Linux-container mode; fails (exit 1) on any FAIL line, exit 2 = Docker not usable. Add -StartDocker to the arguments to start Docker Desktop when it is not running.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/test-unix-hooks.ps1",
+        "-Platform",
+        "mac"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/test-unix-hooks.ps1",
+          "-Platform",
+          "mac"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "AI Helper: test Unix install + hooks in Docker (Linux zip)",
+      "detail": "Same as the macOS zip test, for ai-helper-linux.zip (installed with pwsh -File tools/install-usb.ps1).",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/test-unix-hooks.ps1",
+        "-Platform",
+        "linux"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/test-unix-hooks.ps1",
+          "-Platform",
+          "linux"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
       "label": "AI Helper: build install zips (win, mac, linux)",
       "detail": "Builds ai-helper/dist/ai-helper-win.zip, ai-helper-mac.zip and ai-helper-linux.zip: install-usb, install-mqtt, diagnose-mqtt and set-idle plus the Claude/Copilot/Codex hook files. Copy the one for the other computer, extract it and follow its README.txt (no VS Code or git needed there).",
       "type": "process",

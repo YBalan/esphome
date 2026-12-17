@@ -58,6 +58,7 @@ Common electronics for both modules:
 | [`tools/install-usb.ps1`](tools/install-usb.ps1) | Hook install for a computer that only has the USB semaphore (Claude + Copilot hooks, `AI_HELPER_TRANSPORT=usb`, pings the board) — see [USB semaphore](#usb-semaphore-esp32-c3) |
 | [`tools/diagnose-mqtt.ps1`](tools/diagnose-mqtt.ps1), [`tools/set-idle.ps1`](tools/set-idle.ps1), [`tools/check-hooks.ps1`](tools/check-hooks.ps1) | Where the MQTT chain breaks; back to Idle on demand; static check that the Claude/Copilot/Codex hook definitions agree |
 | [`tools/make-installer-zips.ps1`](tools/make-installer-zips.ps1) | VS Code task **AI Helper: build install zips (win, mac, linux)**: writes `dist/ai-helper-win.zip`, `-mac.zip` and `-linux.zip`, the packages for another computer — see [Install on another computer](#install-on-another-computer-zips) |
+| [`tools/test-unix-hooks.ps1`](tools/test-unix-hooks.ps1), [`tools/unix-test/`](tools/unix-test/) | VS Code tasks **AI Helper: test Unix install + hooks in Docker**: the mac/linux zip installed and its hooks run in a Linux container, with a fake semaphore — see [Testing the macOS and Linux install without a Mac](#testing-the-macos-and-linux-install-without-a-mac) |
 | [`tools/`](tools/) | Everything that is not device source: the scripts above, the hook folders, `decode_panic.py` (crash decoder, see [Crash diagnostics](#crash-diagnostics)) and `semaphor_c3_cad.py` (FreeCAD generator of the C3 enclosures in `stl/`) |
 | `secrets.yaml` | WiFi/MQTT credentials (not committed) |
 
@@ -120,7 +121,7 @@ Set one for every session with `setx AI_HELPER_TRANSPORT both`. The scripts read
 
 ### macOS and Linux
 
-The C3 works on a Mac with no driver: it appears as `/dev/cu.usbmodem*` (Linux: `/dev/ttyACM0`, your user needs the `dialout` group), and the firmware is the same. The hooks are the same PowerShell scripts as on Windows, run by **PowerShell 7** (`brew install --cask powershell`; Linux: [install guide](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux)). Use the `ai-helper-mac.zip` / `ai-helper-linux.zip` ([below](#install-on-another-computer-zips)): double-click `install-usb.command` on a Mac, or `pwsh -NoProfile -File tools/install-usb.ps1` in a terminal (`claude`, `copilot` or `codex` after it for a choice; default Claude Code and Copilot). It merges the hooks into what is already there, selects the usb transport in `~/.ai-helper/transport` and pings the board; the Mac settings live in `~/.ai-helper/` (state and log in `~/.ai-helper/state/`). Not available there: the Claude usage gauge (on a Mac the token is in the Keychain). **Tested on Windows PowerShell 5.1 and PowerShell 7 on Windows; the macOS and Linux paths (board discovery through `ioreg` / `/sys`, file modes, `pwsh` hook commands, which carry the absolute path of `pwsh` so agents started from Finder / the Dock find it) have not been run on a real Mac or Linux box yet.** Details: [`tools/claude-hooks/README.md`](tools/claude-hooks/README.md#ai-helper-hooks) (Platforms).
+The C3 works on a Mac with no driver: it appears as `/dev/cu.usbmodem*` (Linux: `/dev/ttyACM0`, your user needs the `dialout` group), and the firmware is the same. The hooks are the same PowerShell scripts as on Windows, run by **PowerShell 7** (`brew install --cask powershell`; Linux: [install guide](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux)). Use the `ai-helper-mac.zip` / `ai-helper-linux.zip` ([below](#install-on-another-computer-zips)): double-click `install-usb.command` on a Mac, or `pwsh -NoProfile -File tools/install-usb.ps1` in a terminal (`claude`, `copilot` or `codex` after it for a choice; default Claude Code and Copilot). It merges the hooks into what is already there, selects the usb transport in `~/.ai-helper/transport` and pings the board; the Mac settings live in `~/.ai-helper/` (state and log in `~/.ai-helper/state/`). Not available there: the Claude usage gauge (on a Mac the token is in the Keychain). **Tested on Windows PowerShell 5.1 and PowerShell 7 on Windows. The install and the hooks also run in a Linux container (`tools/test-unix-hooks.ps1`, [below](#testing-the-macos-and-linux-install-without-a-mac): unzip as a normal user, the `pwsh` hook commands with their absolute path, the hooks under an empty environment like an agent started from Finder / the Dock, the USB transport against a fake board, the macOS `ioreg` discovery against a sample tree). Not run on a real Mac or Linux box yet: what a real `ioreg` prints, `/sys` discovery, and what opening the port does to a real ESP32-C3.** Details: [`tools/claude-hooks/README.md`](tools/claude-hooks/README.md#ai-helper-hooks) (Platforms).
 
 **Flash and OTA.**
 
@@ -161,6 +162,24 @@ and a `README.txt` for that OS. No git, VS Code or ESPHome is needed there.
 | `ai-helper-linux.zip` | PowerShell 7 | `pwsh -NoProfile -File tools/install-usb.ps1` (or `install-mqtt.ps1`) |
 
 The mac/linux zips carry Unix permissions (the scripts are executable and start with a `pwsh` shebang). Hooks you already have are kept; see [Claude Code](#claude-code).
+
+### Testing the macOS and Linux install without a Mac
+
+VS Code task **`AI Helper: test Unix install + hooks in Docker (macOS zip)`** (and `(Linux zip)`), or
+`pwsh -NoProfile -File tools/test-unix-hooks.ps1 [-Platform mac|linux] [-Zip <file>] [-PwshImage <image>] [-Keep] [-StartDocker]`
+(Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\test-unix-hooks.ps1`). It needs the `docker` command and a running
+daemon in Linux-container mode: Docker Desktop, with the VS Code [Docker extension](https://marketplace.visualstudio.com/items?itemName=ms-azuretools.vscode-docker)
+(recommended in `.vscode/extensions.json`) the image `ai-helper-unix-test` and the container appear in its panels; `-Keep` leaves the
+container there for its log. It builds the zip, copies it into a PowerShell 7 / Ubuntu container (`docker cp`, nothing is bind-mounted, so a
+Dev Container or a remote daemon works too) and runs four steps, each with `ok` / `FAIL` lines; exit 0 = all passed, 1 = a check failed, 2 = Docker is not usable:
+
+1. the install as a normal user: unzip keeps the permissions, `sh install-usb.command` (Linux: `pwsh -File tools/install-usb.ps1`) exits 0, `~/.ai-helper` is mode 700, every installed hook command starts `pwsh` by an absolute path, `install.ps1 -Check` finds the installed copies in sync, then **every installed hook command is run with an empty environment** (`env -i`, `PATH=/usr/bin:/bin`, the payload on stdin): exit 0, nothing on stdout, a line in `~/.ai-helper/state/.../hook.log`;
+2. macOS port discovery: the real `ConvertFrom-AiHelperIoreg` against `ioreg` trees (other serial devices, two boards, a board picked by its serial number);
+3. the hook command through `/bin/sh` with a `pwsh` path that has a space and an apostrophe: PowerShell gets `-NoProfile`, `-Command` and one argument;
+4. the USB transport (`ai-helper-usb.ps1`) against a fake semaphore on a pseudo-terminal, with the macOS branch forced on: `ping`, the status lines, 40 sends in a row, `AI_HELPER_USB_SERIAL`, a vanished port.
+
+The files are in [`tools/unix-test/`](tools/unix-test/) (`Dockerfile`, `run-all.ps1`, `as-user.ps1`, `ioreg-test.ps1`, `quoting-test.ps1`, `board-harness.ps1`, `fake-board.ps1`, `fixtures/ioreg-board.txt`); change the tests there and run the task again.
+It is not a replacement for a Mac: it cannot show how a real macOS lists the board or whether the real ESP32-C3 resets when the port is opened and closed (check it once, see [`tools/claude-hooks/README.md`](tools/claude-hooks/README.md#ai-helper-hooks)).
 
 ## Mouse mover module
 

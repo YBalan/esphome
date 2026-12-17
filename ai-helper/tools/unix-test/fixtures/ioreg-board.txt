@@ -1,0 +1,25 @@
++-o Root  <class IORegistryEntry, id 0x100000100, retain 35>
+  +-o AppleARMPE  <class AppleARMPE, id 0x100000110, retain 20>
+    +-o USB-Serial Controller  <class IOUSBHostDevice, id 0x2000, registered, matched, active, busy 0 (3 ms), retain 30>
+    | {
+    |   "USB Serial Number" = "0001"
+    |   "idProduct" = 60000
+    |   "idVendor" = 4292
+    | }
+    |
+    +-o USB JTAG/serial debug unit  <class IOUSBHostDevice, id 0x1000, registered, matched, active, busy 0 (3 ms), retain 30>
+      | {
+      |   "USB Serial Number" = "34:CD:B0:D1:2E:5C"
+      |   "idProduct" = 4097
+      |   "idVendor" = 12346
+      | }
+      |
+      +-o AppleUSBHostCompositeDevice  <class AppleUSBHostCompositeDevice, id 0x1001, retain 8>
+      +-o USB JTAG/serial debug unit  <class IOUSBHostInterface, id 0x1002, retain 9>
+        +-o AppleUSBACMControl  <class AppleUSBACMControl, id 0x1003, retain 6>
+          +-o AppleUSBACMData  <class AppleUSBACMData, id 0x1004, retain 6>
+            +-o IOModemSerialStreamSync  <class IOModemSerialStreamSync, id 0x1005, retain 8>
+              | {
+              |   "IOCalloutDevice" = "/dev/cu.usbmodem1101"
+              |   "IODialinDevice" = "/dev/tty.usbmodem1101"
+              | }

@@ -1,0 +1,2 @@
+# These files run inside a Linux container: keep LF in a Windows checkout (a shebang line with a CR cannot run).
+* text eol=lf
