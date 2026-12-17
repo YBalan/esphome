@@ -4,6 +4,7 @@ Installs the AI Helper Codex hooks at USER level (Codex CLI and the Codex part o
   Windows:        powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1           install / update
                   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Check    report differences only (exit 1 = not in sync)
   macOS / Linux:  pwsh -NoProfile -File install.ps1 [-Check]       (PowerShell 7: macOS 'brew install --cask powershell')
+  Uninstall:      install.ps1 -Uninstall [-Check]     take the AI Helper out again (see "Uninstall" below); tools/uninstall.ps1 does it for every agent
 
 What it does:
   1. copies ai-helper-status-sync.ps1 and ai-helper-usb.ps1 (the shared scripts of ..\claude-hooks\) and this folder's
@@ -19,6 +20,14 @@ What it does:
 <CodexDir> is $env:CODEX_HOME when set, otherwise ~\.codex.
 Running it again when nothing differs changes nothing. An unreadable hooks.json is never touched. The usage-sync
 script is NOT installed: it reports the Claude plan.
+Uninstall (-Uninstall): removes ONLY what the install added: the three files in <CodexDir>\hooks\ai-helper\ (any other file you
+  put there stays, and so does the folder) and the hooks of hooks.json whose command runs ai-helper-status-sync.ps1 /
+  ai-helper-usage-sync.ps1. Every other hook (also one that shares a group with ours), every other event and every other key
+  stays; an emptied group, event or "hooks" block goes, and hooks.json itself only when nothing else is left in it. The files are
+  first copied to <CodexDir>\backups\ai-helper-uninstall-<time>\ and hooks.json is read back and compared afterwards (the old
+  file is put back on a difference). An unreadable hooks.json stops it before anything is changed. config.toml is never touched
+  (the trust that /hooks recorded there stays and does no harm). With -Check it only lists what it would remove: exit 0 =
+  nothing of ours is installed, exit 3 = there is something to remove. Safe to run again.
 After installing, open Codex and run /hooks: review and trust the AI Helper hooks. Codex does not run a hook it has
 not been told to trust, and a changed hook has to be trusted again.
 Works on Windows PowerShell 5.1 (what a fresh Windows has, and what the Windows hook commands run) and on PowerShell 7 on
@@ -26,7 +35,8 @@ Windows, macOS and Linux. Keep this file ASCII.
 #>
 param(
   [string]$CodexDir = $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) '.codex' }),
-  [switch]$Check
+  [switch]$Check,
+  [switch]$Uninstall
 )
 
 $ErrorActionPreference = 'Stop'
@@ -85,6 +95,76 @@ function ConvertTo-ReadableJson($object) {
   $json = [regex]::Replace($json, '(?<!\\)\\u0026', '&')
   $json = [regex]::Replace($json, '(?<!\\)\\u003c', '<')
   [regex]::Replace($json, '(?<!\\)\\u003e', '>')
+}
+
+# ---- uninstall: take out what this installer put in, nothing else -----------------------------------------------
+if ($Uninstall) {
+  $backupDir = Join-Path (Join-Path $CodexDir 'backups') ('ai-helper-uninstall-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+  $files = 'ai-helper-status-sync.ps1', 'ai-helper-usb.ps1', 'README.md'        # what the install copies to hooks/ai-helper
+  function Get-HookList($group) { return @(@($group.hooks) | Where-Object { $_ }) }
+  function Remove-EmptyDir([string]$dir) {
+    if ((Test-Path -LiteralPath $dir) -and @(Get-ChildItem -LiteralPath $dir -Force).Count -eq 0) { Remove-Item -LiteralPath $dir -Force }
+  }
+
+  # plan first: nothing is changed until everything that has to be read has been read
+  $present = @($files | Where-Object { Test-Path -LiteralPath (Join-Path $scriptDir $_) })
+  $merged = $null; $newHooks = $null; $deleteHooks = $false; $removed = 0; $foreign = 0
+  if (Test-Path -LiteralPath $hooksPath) {
+    try { $current = (Get-Content -Raw -Encoding UTF8 $hooksPath) | ConvertFrom-Json }
+    catch { throw "$hooksPath is not valid JSON, not touching it (nothing was changed): $($_.Exception.Message)" }
+    if ($null -ne $current -and $current.PSObject.Properties['hooks'] -and $null -ne $current.hooks) {
+      $merged = ($current | ConvertTo-Json -Depth 20 -Compress) | ConvertFrom-Json          # private copy to edit
+      foreach ($name in @($merged.hooks.PSObject.Properties | ForEach-Object { $_.Name })) {
+        $kept = @()
+        foreach ($g in @($merged.hooks.$name)) {
+          if (-not (Test-Owned $g)) { $kept += $g; $foreign += @(Get-HookList $g).Count; continue }
+          $rest = @(Get-HookList $g | Where-Object { -not (Test-OwnedHook $_) })
+          $removed += @(Get-HookList $g).Count - $rest.Count
+          if ($rest.Count -gt 0) { $g.hooks = [object[]]$rest; $kept += $g; $foreign += $rest.Count }
+        }
+        if ($kept.Count -eq 0) { $merged.hooks.PSObject.Properties.Remove($name) } else { $merged.hooks.$name = [object[]]$kept }
+      }
+      if ($removed -gt 0) {
+        if (@($merged.hooks.PSObject.Properties).Count -eq 0) { $merged.PSObject.Properties.Remove('hooks') }
+        if (@($merged.PSObject.Properties).Count -eq 0) { $deleteHooks = $true } else { $newHooks = ConvertTo-ReadableJson $merged }
+      }
+    }
+  }
+
+  $todo = New-Object System.Collections.Generic.List[string]
+  if ($removed -gt 0) { $todo.Add("remove  $removed hook(s) of the AI Helper from hooks.json (kept: $foreign hook(s) of other tools)") }
+  if ($deleteHooks) { $todo.Add('remove  hooks.json (nothing else was in it)') }
+  foreach ($f in $present) { $todo.Add("remove  hooks/ai-helper/$f") }
+  if ($todo.Count -eq 0) { Write-Host "Nothing of the AI Helper in $CodexDir"; exit 0 }
+  if ($Check) { $todo | ForEach-Object { Write-Host "would:   $_" }; exit 3 }
+
+  # hooks.json first (and checked): when it fails the scripts are still there and the old hooks keep working
+  if ($newHooks -or $deleteHooks) { Backup $hooksPath 'hooks.json' }
+  foreach ($f in $present) { Backup (Join-Path $scriptDir $f) "hooks/ai-helper/$f" }
+  if ($newHooks) {
+    [IO.File]::WriteAllText($hooksPath, $newHooks, $utf8NoBom)
+    $ok = $true
+    try {
+      $written = (Get-Content -Raw -Encoding UTF8 $hooksPath) | ConvertFrom-Json
+      if (($written | ConvertTo-Json -Depth 20 -Compress) -cne ($merged | ConvertTo-Json -Depth 20 -Compress)) { $ok = $false }
+      if ($written.PSObject.Properties['hooks']) { foreach ($p in $written.hooks.PSObject.Properties) { foreach ($g in @($p.Value)) { if (Test-Owned $g) { $ok = $false } } } }
+    } catch { $ok = $false }
+    if (-not $ok) {
+      Copy-Item (Join-Path $backupDir 'hooks.json') $hooksPath -Force
+      throw 'hooks.json did not read back as expected; the previous file was restored and nothing was removed.'
+    }
+  } elseif ($deleteHooks) {
+    Remove-Item -LiteralPath $hooksPath -Force
+  }
+  foreach ($f in $present) { Remove-Item -LiteralPath (Join-Path $scriptDir $f) -Force }
+  Remove-EmptyDir $scriptDir
+  Remove-EmptyDir (Split-Path -Parent $scriptDir)
+
+  $todo | ForEach-Object { Write-Host "done: $_" }
+  if (Test-Path -LiteralPath $scriptDir) { Write-Host "kept: $scriptDir (it holds files that are not the AI Helper's)" }
+  if (Test-Path -LiteralPath $backupDir) { Write-Host "previous versions: $backupDir" }
+  Write-Host 'Restart Codex sessions: hooks are read when a session starts.'
+  exit 0
 }
 
 # ---- 1. scripts + README -------------------------------------------------------------------------------------

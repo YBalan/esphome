@@ -253,6 +253,34 @@
       }
     },
     {
+      "label": "AI Helper: install WiFi webhook hooks (semaphore on the network)",
+      "detail": "Asks for the address of the WiFi semaphore (IP or ai-semaphore.local), checks that it answers, installs the Claude Code and Copilot hooks (add codex to the arguments for Codex), writes the address to ~/.ai-helper/webhook, selects the http transport and shows Reasoning for 2 seconds, then Idle. Same as install-webhook in the zips. Add -Address <ip> to the arguments to skip the question.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/install-webhook.ps1"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/install-webhook.ps1"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
       "label": "AI Helper: diagnose MQTT",
       "detail": "Checks the MQTT settings, the installed hooks, the broker and the semaphore, runs a Reasoning / Idle test and says where the chain breaks.",
       "type": "process",
@@ -298,6 +326,152 @@
           "Bypass",
           "-File",
           "${workspaceFolder}/ai-helper/tools/set-idle.ps1"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "AI Helper: test the USB semaphore (Reasoning, User action, Allow, Done, Idle after 1 min)",
+      "detail": "Isolated test of the assembled ESP32-C3 semaphore that is plugged into this PC: Reasoning, User action, Allow permission (5 s each), then Done for 60 s, then Idle, then 45 s more with the board still powered so that it can save Idle to its flash (do not unplug before it says so). Talks only to the board's COM port (no hooks, no settings, no WiFi/MQTT), checks that the board acknowledges each status and reports it back, and always ends on Idle. Watch the light and listen to the buzzer. Plug in one board, close serial monitors and agents that use it; exit 0 = passed, 1 = a check failed, 2 = no board / no answer.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/test-usb-semaphore.ps1"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/test-usb-semaphore.ps1"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "AI Helper: uninstall hooks (asks first)",
+      "detail": "Takes the AI Helper hooks out of this computer again: Claude Code (Devin), Copilot and Codex hooks, the transport setting, the MQTT settings and the hook logs. Removes ONLY what the installers added: hooks of other tools stay, also in the same files. Asks before it changes anything and copies what it changes to ~/.claude, ~/.copilot, ~/.codex backups. Add claude, copilot or codex to the arguments for one agent. Same as uninstall in the zips.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/uninstall.ps1"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/uninstall.ps1"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true,
+        "focus": true
+      }
+    },
+    {
+      "label": "AI Helper: uninstall hooks - list only (no changes)",
+      "detail": "Lists what AI Helper uninstall would remove and changes nothing. The task ends with exit 3 when there is something to remove, 0 when nothing of the AI Helper is installed.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/uninstall.ps1",
+        "-Check"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/uninstall.ps1",
+          "-Check"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "AI Helper: test uninstall in a sandbox (real files untouched)",
+      "detail": "Installs the hooks next to hooks of other tools in throw-away home folders (USERPROFILE / HOME / TEMP redirected, a test variable instead of AI_HELPER_TRANSPORT) and checks that uninstall removes only ours, keeps everything else, backs up, and can be run again. Verifies that your real ~/.claude, ~/.copilot, ~/.codex and ~/.ai-helper were not touched. Fails (exit 1) on any FAIL line.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/unix-test/uninstall-test.ps1",
+        "-Tools",
+        "${workspaceFolder}/ai-helper/tools"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/unix-test/uninstall-test.ps1",
+          "-Tools",
+          "${workspaceFolder}/ai-helper/tools"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "AI Helper: test install-webhook in a sandbox (real files untouched)",
+      "detail": "Runs install-webhook and the installed hook against a fake WiFi semaphore (a small HTTP server on 127.0.0.1) in throw-away home folders: the requests it gets, the address and transport files, how the hooks find the address, wrong addresses change nothing, uninstall removes what it wrote. Verifies that your real ~/.claude, ~/.copilot, ~/.codex and ~/.ai-helper were not touched. Fails (exit 1) on any FAIL line.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/unix-test/webhook-test.ps1",
+        "-Tools",
+        "${workspaceFolder}/ai-helper/tools"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/unix-test/webhook-test.ps1",
+          "-Tools",
+          "${workspaceFolder}/ai-helper/tools"
         ]
       },
       "problemMatcher": [],
@@ -399,7 +573,7 @@
     },
     {
       "label": "AI Helper: build install zips (win, mac, linux)",
-      "detail": "Builds ai-helper/dist/ai-helper-win.zip, ai-helper-mac.zip and ai-helper-linux.zip: install-usb, install-mqtt, diagnose-mqtt and set-idle plus the Claude/Copilot/Codex hook files. Copy the one for the other computer, extract it and follow its README.txt (no VS Code or git needed there).",
+      "detail": "Builds ai-helper/dist/ai-helper-win.zip, ai-helper-mac.zip and ai-helper-linux.zip: install-usb, install-mqtt, install-webhook, diagnose-mqtt, set-idle and uninstall plus the Claude/Copilot/Codex hook files. Copy the one for the other computer, extract it and follow its README.txt (no VS Code or git needed there).",
       "type": "process",
       "command": "pwsh",
       "args": [
@@ -415,6 +589,62 @@
           "Bypass",
           "-File",
           "${workspaceFolder}/ai-helper/tools/make-installer-zips.ps1"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "AI Helper: regenerate QR codes (README + win/mac/linux zips)",
+      "detail": "Rewrites ai-helper/qr/: one QR code each for the install README and the Windows, macOS and Linux zip download links (qr-*.svg), the A4 sheet with all four (ai-helper-qr-sheet.html) and its one-page PDF (made with Edge, Chrome or Chromium; skipped with a warning if none is installed). The links point at the fixed release tag, so they only change when the repository or the tag changes. Files that did not change are left alone; commit the result.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/make-qr-sheet.ps1"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/make-qr-sheet.ps1"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "AI Helper: check QR codes are up to date (no changes)",
+      "detail": "Compares ai-helper/qr/ with what make-qr-sheet.ps1 would write for the current repository and release tag, without changing anything. Exit 1 and the names of the stale files if they differ; run the regenerate task then.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/make-qr-sheet.ps1",
+        "-Check"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/make-qr-sheet.ps1",
+          "-Check"
         ]
       },
       "problemMatcher": [],

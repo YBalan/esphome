@@ -21,6 +21,11 @@ What it checks:
   4. events that only some agents have are the ones listed under $knownDifferences below (a new one must be added there on purpose)
   5. timeouts: 10 s everywhere, except the Codex events that Codex caps at 3 s
   6. every .ps1 under tools/ is ASCII (Windows PowerShell 5.1 reads a file without a BOM as ANSI) and parses
+  7. uninstall: every agent's install.ps1 has -Uninstall and -Check, uninstall.ps1 knows exactly those agents, they all
+     recognise "ours" by the same pattern, and the files they remove are the files the package copies (a script added to
+     claude-hooks/ must be removed again, or the uninstall leaves it behind)
+  8. the address of the WiFi semaphore comes from Get-AiHelperWebhookHost (ai-helper-usb.ps1) in both hook scripts: no URL
+     with a hard-coded IP, or install-webhook would set an address that is ignored
 Works on Windows PowerShell 5.1 and PowerShell 7. Keep this file ASCII.
 #>
 $ErrorActionPreference = 'Stop'
@@ -135,6 +140,57 @@ foreach ($f in Get-ChildItem -Path $tools -Filter *.ps1 -Recurse) {
   if ($errors) { Fail "$($f.Name) does not parse: $($errors[0].Message)" }
 }
 if ($problems.Count -eq $before) { Pass 'every .ps1 under tools/ is ASCII and parses' }
+
+# 7. the uninstall covers what the installers put in
+$before = $problems.Count
+$agentDirs = @(Get-ChildItem -Path $tools -Directory -Filter '*-hooks' | ForEach-Object { $_.Name })
+$uninstallText = [IO.File]::ReadAllText((Join-Path $tools 'uninstall.ps1'))
+$knownAgents = @([regex]::Matches(([regex]::Match($uninstallText, "(?m)^\`$known\s*=\s*@\(([^)]*)\)").Groups[1].Value), "'([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+if (-not $knownAgents) { Fail "uninstall.ps1: could not read `$known (the list of agents)" }
+foreach ($d in $agentDirs) {
+  if ($knownAgents -notcontains ($d -replace '-hooks$', '')) { Fail "uninstall.ps1 does not know the agent of $d (add it to `$known, Get-AgentDir and Get-AgentConfig)" }
+}
+foreach ($a in $knownAgents) { if ($agentDirs -notcontains "$a-hooks") { Fail "uninstall.ps1 knows the agent '$a' but there is no tools/$a-hooks" } }
+$ownedPattern = 'ai-helper-(status|usage)-sync\.ps1'
+$ownedIn = @{}
+$removed = @{}
+foreach ($d in $agentDirs) {
+  $text = [IO.File]::ReadAllText((Join-Path (Join-Path $tools $d) 'install.ps1'))
+  if ($text -notmatch '\[switch\]\$Uninstall') { Fail "$d/install.ps1 has no [switch]`$Uninstall (uninstall.ps1 runs it)" }
+  if ($text -notmatch '\[switch\]\$Check') { Fail "$d/install.ps1 has no [switch]`$Check (uninstall.ps1 -Check runs it)" }
+  $ownedIn[$d] = [regex]::Match($text, "\`$ownedScript\s*=\s*'([^']+)'").Groups[1].Value
+  $list = [regex]::Match($text, '(?m)^\s*\$files\s*=\s*([^#\r\n]+)').Groups[1].Value
+  $removed[$d] = @([regex]::Matches($list, "'([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+  if (-not $removed[$d]) { Fail "$d/install.ps1: could not read `$files (what the install copies, and the uninstall removes)" }
+}
+$ownedIn['uninstall.ps1'] = [regex]::Match($uninstallText, "\`$ownedScript\s*=\s*'([^']+)'").Groups[1].Value
+foreach ($k in $ownedIn.Keys) {
+  if ($ownedIn[$k] -cne $ownedPattern) { Fail "$k tells our hooks apart with '$($ownedIn[$k])', not '$ownedPattern' (the install and the uninstall must agree, or hooks stay behind / foreign hooks go)" }
+}
+foreach ($d in $agentDirs) {
+  foreach ($f in $removed[$d]) {
+    if (-not ((Test-Path (Join-Path (Join-Path $tools $d) $f)) -or (Test-Path (Join-Path (Join-Path $tools 'claude-hooks') $f)))) { Fail "$d/install.ps1 removes '$f', which is not in the package (renamed?)" }
+  }
+}
+# claude-hooks is where the scripts live: everything in it except the installer and the JSON templates is copied, so must be removed
+foreach ($f in (Get-ChildItem -Path (Join-Path $tools 'claude-hooks') -File | Where-Object { $_.Name -ne 'install.ps1' -and $_.Extension -ne '.json' })) {
+  if ($removed['claude-hooks'] -notcontains $f.Name) { Fail "claude-hooks/$($f.Name) is in the package but claude-hooks/install.ps1 does not list it in `$files, so the uninstall would leave it behind" }
+}
+if ($problems.Count -eq $before) { Pass ('uninstall: ' + ($knownAgents -join ', ') + ' have -Uninstall / -Check, one pattern for "ours", and remove every script the package copies') }
+
+# 8. the semaphore's address is not hard-coded in the hook scripts
+$before = $problems.Count
+foreach ($name in 'ai-helper-status-sync.ps1', 'ai-helper-usage-sync.ps1') {
+  $lines = [IO.File]::ReadAllLines((Join-Path (Join-Path $tools 'claude-hooks') $name))
+  $uses = @($lines | Where-Object { $_ -match 'Get-AiHelperWebhookHost' -and $_ -notmatch '^\s*function ' }).Count
+  if ($uses -lt 1) { Fail "claude-hooks/$name does not call Get-AiHelperWebhookHost: install-webhook's address would be ignored" }
+  foreach ($l in @($lines | Where-Object { $_ -notmatch '^\s*#' -and $_ -match '\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b' })) {
+    if ($l -notmatch '^\s*function Get-AiHelperWebhookHost') { Fail "claude-hooks/$name has a hard-coded IP address: $($l.Trim())" }
+  }
+}
+$usbText = [IO.File]::ReadAllText((Join-Path (Join-Path $tools 'claude-hooks') 'ai-helper-usb.ps1'))
+if ($usbText -notmatch 'function Get-AiHelperWebhookHost' -or $usbText -notmatch 'function ConvertTo-AiHelperWebhookHost') { Fail 'claude-hooks/ai-helper-usb.ps1 has no Get-AiHelperWebhookHost / ConvertTo-AiHelperWebhookHost (install-webhook.ps1 and both hook scripts use them)' }
+if ($problems.Count -eq $before) { Pass 'the WiFi semaphore address comes from Get-AiHelperWebhookHost, not from an IP in the hook scripts' }
 
 Write-Host ''
 if ($problems.Count) { Write-Host "$($problems.Count) problem(s)." -ForegroundColor Red; exit 1 }

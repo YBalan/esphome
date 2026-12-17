@@ -2,8 +2,9 @@
 <#
 Tests the macOS / Linux install and the hooks of the AI Helper in a Linux container, without a Mac: builds the install zip
 the way a user gets it, unpacks it as a normal user in a PowerShell 7 container, runs its launcher, then runs every installed
-hook command with the empty environment of an agent started from Finder / the Dock, and drives the USB transport against a
-fake semaphore on a pseudo-terminal. Details of the steps: tools/unix-test/run-all.ps1.
+hook command with the empty environment of an agent started from Finder / the Dock, drives the USB transport against a
+fake semaphore on a pseudo-terminal, runs the uninstall in sandbox homes (only our hooks go) and install-webhook against a
+fake WiFi semaphore (a small HTTP server). Details of the steps: tools/unix-test/run-all.ps1.
 
   VS Code task: "AI Helper: test Unix install + hooks in Docker (macOS zip)"   (and "... (Linux zip)")
   powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper\tools\test-unix-hooks.ps1 [-Platform mac|linux] [-Zip <file>] [-PwshImage <image>] [-Keep]

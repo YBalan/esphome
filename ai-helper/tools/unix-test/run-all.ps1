@@ -2,7 +2,10 @@
 #   1. as-user.ps1       the install and the installed hooks, as a normal user
 #   2. ioreg-test.ps1    macOS port discovery against ioreg trees
 #   3. quoting-test.ps1  the macOS/Linux hook command through /bin/sh
-#   4. board-harness.ps1 the USB transport against a fake semaphore on a pseudo-terminal (macOS code path forced on)
+#   4. board-harness.ps1 the USB transport against a fake semaphore on a pseudo-terminal (macOS code path forced on; the replies the
+#                        test-usb-semaphore.ps1 reads included)
+#   5. uninstall-test.ps1 the uninstall: only our hooks go, hooks of other tools stay (sandbox homes, as a normal user)
+#   6. webhook-test.ps1   install-webhook and the address the hooks send to, against a fake semaphore (HTTP on 127.0.0.1)
 # Exit code: 0 = every step passed, 1 = a step failed, 2 = the container was set up wrong (no zip).
 param([ValidateSet('mac', 'linux')][string]$Platform = 'mac')
 $ErrorActionPreference = 'Stop'
@@ -51,6 +54,13 @@ Invoke-Step '4. USB transport against a fake semaphore on a pseudo-terminal' {
   }
   try { & pwsh -NoProfile -File (Join-Path $here 'board-harness.ps1') -UsbScript "$pkg/tools/claude-hooks/ai-helper-usb.ps1" }
   finally { Stop-Process -Id $socat.Id -Force -ErrorAction SilentlyContinue }
+}
+Invoke-Step '5. uninstall removes only our hooks (sandbox homes)' {
+  # after step 1 the tester's real ~/.claude holds the hooks installed there: the test fingerprints them and fails if they change
+  & runuser -u tester -- env HOME=/home/tester USER=tester LOGNAME=tester pwsh -NoProfile -File (Join-Path $here 'uninstall-test.ps1') -Tools "$pkg/tools"
+}
+Invoke-Step '6. install-webhook and the hooks against a fake WiFi semaphore (sandbox homes)' {
+  & runuser -u tester -- env HOME=/home/tester USER=tester LOGNAME=tester pwsh -NoProfile -File (Join-Path $here 'webhook-test.ps1') -Tools "$pkg/tools"
 }
 
 Write-Host ''

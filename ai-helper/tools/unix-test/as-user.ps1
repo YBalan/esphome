@@ -3,6 +3,7 @@
 #   B. what the install left behind (private folder, transport, hook definitions with an absolute pwsh path)
 #   C. run every installed hook command the way an agent started from Finder / the Dock would (empty environment,
 #      PATH=/usr/bin:/bin) and look at the log it writes
+#   D. the uninstall launcher in its read-only mode (-Check): it sees the install and changes nothing (the real uninstall runs in step 5)
 param([string]$Platform = 'mac')
 $ErrorActionPreference = 'Stop'
 $script:fail = 0
@@ -94,6 +95,25 @@ Write-Host ("  hook.log: {0} lines, e.g.: {1}" -f $lines.Count, ($lines | Select
 Check 'hook.log has a result on every line' (($lines.Count -ge 10) -and (@($lines | Where-Object { $_ -notmatch 'result=' }).Count -eq 0)) ("lines: " + $lines.Count)
 Check 'each hook either reached "usb: no usb device" (transport=usb, no board) or was ignored by its payload filter' (@($lines | Where-Object { $_ -notmatch 'usb: no usb device|result=ignored' }).Count -eq 0) (($lines | Where-Object { $_ -notmatch 'usb: no usb device|result=ignored' } | Select-Object -First 2) -join ' | ')
 Check 'the payload filter ignored the interactive-tool hook (no tool_name in the payload)' (@($lines | Where-Object { $_ -match 'filter=InteractiveTool.*result=ignored' }).Count -ge 1)
+
+Write-Host ''
+Write-Host '=== D. the uninstall launcher, -Check only'
+$before = (& sh -c 'cd "$HOME" && find .claude .copilot .ai-helper -type f -exec cksum {} + 2>/dev/null | sort' | Out-String)
+if ($Platform -eq 'mac') {
+  Check 'uninstall.command is executable' ((Get-Mode (Join-Path $pkg 'uninstall.command')) -eq '755')
+  $launch = @('sh', './uninstall.command', '-Check')
+} else {
+  $launch = @('pwsh', '-NoProfile', '-File', 'tools/uninstall.ps1', '-Check')
+}
+Push-Location $pkg
+$out = (& $launch[0] $launch[1..($launch.Count - 1)] 2>&1 | Out-String)
+$rc = $LASTEXITCODE
+Pop-Location
+Write-Host ($out.TrimEnd())
+Check ('"' + ($launch -join ' ') + '" exits 3 (there is something to remove)') ($rc -eq 3) "exit $rc"
+Check 'it lists the Claude and Copilot hooks and the transport as to be removed' (($out -match 'would:.*hook\(s\) of the AI Helper from settings.json') -and ($out -match 'would:.*hooks/ai-helper.json') -and ($out -match 'would:.*transport'))
+$after = (& sh -c 'cd "$HOME" && find .claude .copilot .ai-helper -type f -exec cksum {} + 2>/dev/null | sort' | Out-String)
+Check 'and changed nothing (every file under ~/.claude, ~/.copilot, ~/.ai-helper has the same checksum)' (($before.Length -gt 0) -and ($before -ceq $after))
 
 Write-Host ''
 if ($script:fail) { Write-Host "as-user: $($script:fail) check(s) failed."; exit 1 }

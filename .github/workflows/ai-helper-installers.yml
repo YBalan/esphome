@@ -85,14 +85,15 @@ jobs:
 
           | File | For | Start with |
           |---|---|---|
-          | `ai-helper-win.zip` | Windows 10/11 (Windows PowerShell 5.1, nothing to install) | `install-usb.bat` (the semaphore is plugged into this PC) or `install-mqtt.bat` (it is elsewhere) |
-          | `ai-helper-mac.zip` | macOS, PowerShell 7 (`brew install --cask powershell`) | `install-usb.command` or `install-mqtt.command` |
-          | `ai-helper-linux.zip` | Linux, PowerShell 7 | `pwsh -NoProfile -File tools/install-usb.ps1` (or `install-mqtt.ps1`) |
+          | `ai-helper-win.zip` | Windows 10/11 (Windows PowerShell 5.1, nothing to install) | `install-usb.bat` (the semaphore is plugged into this PC), `install-webhook.bat` (it is on your WiFi / network) or `install-mqtt.bat` (it is elsewhere) |
+          | `ai-helper-mac.zip` | macOS, PowerShell 7 (`brew install --cask powershell`) | `install-usb.command`, `install-webhook.command` or `install-mqtt.command` |
+          | `ai-helper-linux.zip` | Linux, PowerShell 7 | `pwsh -NoProfile -File tools/install-usb.ps1` (or `install-webhook.ps1`, `install-mqtt.ps1`) |
 
           Unzip, keep the folders together and follow the `README.txt` inside. No git, VS Code or ESPHome is needed on that computer.
+          `uninstall` (`uninstall.bat` / `uninstall.command` / `tools/uninstall.ps1`) takes the hooks out again and removes only the AI Helper's: hooks of other tools stay; `-Check` lists first.
           `SHA256SUMS.txt` has the checksums.
 
-          Before publishing, the workflow checked that the hook definitions of all agents agree, and installed the macOS and Linux zips in a Linux container as a normal user, ran every installed hook command, and drove the USB transport against a fake semaphore. Not run on a real Mac yet.
+          Before publishing, the workflow checked that the hook definitions of all agents agree, and installed the macOS and Linux zips in a Linux container as a normal user, ran every installed hook command, drove the USB transport against a fake semaphore, ran the uninstall next to hooks of other tools, and ran `install-webhook` against a fake WiFi semaphore. Not run on a real Mac yet.
           EOF
           sed -i -e "s|@SHORT@|$short|" -e "s|@BUILT@|$built|" notes.md
           cat notes.md
