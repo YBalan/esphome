@@ -2,7 +2,8 @@
 <#
 Makes the printable QR codes of the AI Helper install links: one A4 sheet with four cards (the README, and the newest zip for
 Windows, macOS and Linux), plus each code as an SVG. The files go to ai-helper/qr/ and are committed, so a clone has them; run
-this again only when a link changes (another repo, another release tag, another README section).
+this again only when a link changes (another repo, another release tag, another README section) or a card text changes
+(each card also says which launcher to run for the USB semaphore: install-usb.bat, .command or .ps1; the texts are in $cards).
 
   VS Code task: "AI Helper: regenerate QR codes (README + win/mac/linux zips)"
   powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper\tools\make-qr-sheet.ps1 [-OutDir <folder>] [-Repo owner/name] [-Tag <tag>] [-Branch master] [-Pdf | -NoPdf]
@@ -59,10 +60,10 @@ if ($readme -notmatch '(?m)^###\s+Install on another computer \(zips\)\s*$') { t
 
 $base = "https://github.com/$Repo"
 $cards = @(
-  @{ key = 'readme'; title = 'Start here: README'; what = 'Install, uninstall, MQTT and WiFi setup, which zip to take'; url = "$base/blob/$Branch/ai-helper/README.md#install-on-another-computer-zips" },
-  @{ key = 'windows'; title = 'Windows'; what = 'ai-helper-win.zip &middot; Windows 10/11, nothing to install'; url = "$base/releases/download/$Tag/ai-helper-win.zip" },
-  @{ key = 'macos'; title = 'macOS'; what = 'ai-helper-mac.zip &middot; needs PowerShell 7 <span class="nb">(brew install --cask powershell)</span>'; url = "$base/releases/download/$Tag/ai-helper-mac.zip" },
-  @{ key = 'linux'; title = 'Linux'; what = 'ai-helper-linux.zip &middot; needs PowerShell 7'; url = "$base/releases/download/$Tag/ai-helper-linux.zip" }
+  @{ key = 'readme'; title = 'Start here: README'; what = 'Install, uninstall, MQTT and WiFi setup, which zip to take'; step = 'Your hardware is a USB device, so run <b>install-usb.bat</b> (Windows), <b>install-usb.command</b> (macOS) or <b>install-usb.ps1</b> (Linux).'; url = "$base/blob/$Branch/ai-helper/README.md#install-on-another-computer-zips" },
+  @{ key = 'windows'; title = 'Windows'; what = 'ai-helper-win.zip &middot; Windows 10/11, nothing to install'; step = 'Your hardware is a USB device, so unzip and run <b>install-usb.bat</b>.'; url = "$base/releases/download/$Tag/ai-helper-win.zip" },
+  @{ key = 'macos'; title = 'macOS'; what = 'ai-helper-mac.zip &middot; needs PowerShell 7 <span class="nb">(brew install --cask powershell)</span>'; step = 'Your hardware is a USB device, so unzip and run <b>install-usb.command</b>.'; url = "$base/releases/download/$Tag/ai-helper-mac.zip" },
+  @{ key = 'linux'; title = 'Linux'; what = 'ai-helper-linux.zip &middot; needs PowerShell 7'; step = 'Your hardware is a USB device, so unzip and run <b>install-usb.ps1</b> <span class="nb">(pwsh -NoProfile -File tools/install-usb.ps1)</span>.'; url = "$base/releases/download/$Tag/ai-helper-linux.zip" }
 )
 
 # ---- the files ------------------------------------------------------------------------------------------------------------
@@ -79,10 +80,12 @@ $template = @'
   header p { margin: 1mm 0 0; font-size: 9pt; color: #333; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: 126mm; gap: 0; }
   .card { border: 0.4mm dashed #888; padding: 6mm 5mm 4mm; text-align: center; display: flex; flex-direction: column; align-items: center; }
-  .card h2 { margin: 0 0 2mm; font-size: 20pt; }
-  .qr { width: 80mm; height: 80mm; }
+  .card h2 { margin: 0 0 1.5mm; font-size: 20pt; }
+  .qr { width: 70mm; height: 70mm; }
   .qr svg { width: 100%; height: 100%; display: block; }
-  .what { margin: 3mm 0 2mm; font-size: 10.5pt; min-height: 12mm; }
+  .what { margin: 2.5mm 0 1.5mm; font-size: 10.5pt; min-height: 9mm; }
+  .step { margin: 0 0 2mm; font-size: 10pt; line-height: 1.25; }
+  .step b { white-space: nowrap; }
   .nb { white-space: nowrap; }
   .url { margin: 0; font-family: Consolas, "Courier New", monospace; font-size: 7pt; color: #333; word-break: break-all; }
   footer { margin-top: 1mm; text-align: center; font-size: 8pt; color: #444; }
@@ -102,7 +105,7 @@ foreach ($c in $cards) {
   $qr = New-QrMatrix $c.url
   $c.version = $qr.Version
   $files["qr-$($c.key).svg"] = (ConvertTo-QrSvg $qr -Standalone) + "`n"
-  $cardHtml.Add('<section class="card"><h2>' + [Net.WebUtility]::HtmlEncode($c.title) + '</h2><div class="qr">' + (ConvertTo-QrSvg $qr) + '</div><p class="what">' + $c.what + '</p><p class="url">' + [Net.WebUtility]::HtmlEncode($c.url) + '</p></section>')
+  $cardHtml.Add('<section class="card"><h2>' + [Net.WebUtility]::HtmlEncode($c.title) + '</h2><div class="qr">' + (ConvertTo-QrSvg $qr) + '</div><p class="what">' + $c.what + '</p><p class="step">' + $c.step + '</p><p class="url">' + [Net.WebUtility]::HtmlEncode($c.url) + '</p></section>')
 }
 $html = $template.Replace('@@CARDS@@', ($cardHtml -join "`n")).Replace('@@REPO@@', [Net.WebUtility]::HtmlEncode($Repo)).Replace('@@TAG@@', [Net.WebUtility]::HtmlEncode($Tag))
 $files['ai-helper-qr-sheet.html'] = ($html -replace "`r`n", "`n").TrimEnd() + "`n"
