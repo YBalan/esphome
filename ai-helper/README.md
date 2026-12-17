@@ -38,7 +38,7 @@ Common electronics for both modules:
 | File | Purpose |
 |---|---|
 | [`ai-helper-device.yaml`](ai-helper-device.yaml) | Combined build — both modules on one ESP32 (`ai-helper` device) |
-| [`semaphore-device.yaml`](semaphore-device.yaml) | Standalone semaphore-only build (`ai-semaphore` device) |
+| [`semaphore-webhook-device.yaml`](semaphore-webhook-device.yaml) | Standalone semaphore-only build for the WiFi webhook transport, no USB (`ai-semaphore` device) |
 | [`semaphore-usb-device.yaml`](semaphore-usb-device.yaml) | Semaphore on an **ESP32-C3 plugged into the PC by USB** (`ai-semaphore-usb` device): the hooks drive it over a COM port — see [USB semaphore](#usb-semaphore-esp32-c3) |
 | [`ai-helper-usb-serial.yaml`](ai-helper-usb-serial.yaml) / [`.h`](ai-helper-usb-serial.h) | USB command channel package for the C3 build: line protocol over the USB Serial/JTAG port |
 | [`semaphore-mqtt-device.yaml`](semaphore-mqtt-device.yaml) / [`ai-helper-mqtt.yaml`](ai-helper-mqtt.yaml) | The USB semaphore **plus an MQTT channel**: the board subscribes to a broker over WiFi, so agents on another machine (AWS WorkSpace, remote box) can drive it with no USB cable - see [Remote semaphore](#mqtt-semaphore-agents-on-another-machine) |
@@ -315,7 +315,7 @@ esphome run ai-helper-device.yaml
 Or flash a single module only:
 
 ```cmd
-esphome run semaphore-device.yaml
+esphome run semaphore-webhook-device.yaml
 esphome run mouse-mover-device.yaml
 ```
 
