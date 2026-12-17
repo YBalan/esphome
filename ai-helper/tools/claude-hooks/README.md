@@ -65,7 +65,7 @@ move or reinstall PowerShell elsewhere, run the installer again (`install.ps1 -C
 Events that all four have: session start (`idle`), prompt and tool use (`reasoning`), stop (`classify-stop`), session end (`idle`).
 The rest is deliberate: the question/plan tools and the Devin permission events only exist in the Claude format, Copilot has
 `Notification` but no `PreToolUse`/`PermissionRequest` (fail-closed there), Codex has `PermissionRequest` and `Interrupt` but no
-question event. Not run on a real Devin, Codex, Mac or Linux box yet; Windows is the tested platform. What is tested for
+question event. Run live on a real Devin (Windows, USB semaphore, see [Devin](../../README.md#devin)); not run on a real Codex, Mac or Linux box yet; Windows is the tested platform. What is tested for
 macOS and Linux: `tools/test-unix-hooks.ps1` (VS Code task **AI Helper: test Unix install + hooks in Docker**) installs the zip in an
 Ubuntu container as a normal user, runs every installed hook command with the empty environment of an app started from Finder, and
 drives the USB transport against a fake semaphore on a pseudo-terminal.
@@ -94,7 +94,7 @@ implementation), so every rule below about the script applies there too. Copilot
 
 Other agents run these scripts too: [Copilot](../copilot-hooks/README.md) and [Codex](../codex-hooks/README.md) have
 their own installers that copy them, and **Devin** (CLI/Desktop) reads `~/.claude/settings.json` by default, so these
-hooks should also fire in Devin sessions (see [Devin](../../README.md#devin); untested). The `[claude]`, `[codex]`,
+hooks fire in Devin sessions too (see [Devin](../../README.md#devin); tested live on a real Windows PC). The `[claude]`, `[codex]`,
 `[devin]` or `[other]` tag in `hook.log` is a guess: the installed folder (`.codex`), `DEVIN_PROJECT_DIR`,
 `CLAUDE_PROJECT_DIR`/`CLAUDECODE`.
 
@@ -106,7 +106,7 @@ Event mapping in `~/.claude/settings.json`:
 | `PreToolUse` (matcher `AskUserQuestion\|ExitPlanMode\|ask_user\|ask_user_question\|exit_plan_mode`) | status `need_user_action` |
 | `PreToolUse` (matcher `request_scope\|add_workspace_directory`; Devin permission tools) | status `allow_action` |
 | `PostToolUse` | status `reasoning` |
-| `PermissionRequest` (**Devin only**: the script ignores it unless `DEVIN_PROJECT_DIR` is set; Claude Code and Copilot use `Notification` above) | status `allow_action` |
+| `PermissionRequest` (**Devin only**: the script ignores it unless `DEVIN_PROJECT_DIR` is set; Claude Code and Copilot use `Notification` above, but Claude Code still starts the script for this entry, see [what that costs](../../README.md#devin)) | status `allow_action` |
 | `Notification` `permission_prompt` (Claude/Copilot; Devin has no `Notification`) | status `allow_action` |
 | `Notification` `elicitation_dialog` | status `need_user_action` |
 | `Stop` | status `classify-stop`, plus usage sync |

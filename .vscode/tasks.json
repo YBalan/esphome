@@ -653,6 +653,62 @@
         "panel": "dedicated",
         "clear": true
       }
+    },
+    {
+      "label": "AI Helper: strip GPS location from photos and videos",
+      "detail": "Removes the GPS location (and the rest of the EXIF/XMP data and any hidden trailing data) from every JPEG in the repo, and the location atom from every MP4. The picture itself is not re-encoded: pixels, size and orientation stay the same. Originals are copied first to ai-helper/dist/photo-originals/<time>/ (git-ignored). Run it before you commit new phone photos; then git add the changed files.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/strip-photo-gps.ps1"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/strip-photo-gps.ps1"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "AI Helper: check photos and videos for a GPS location (no changes)",
+      "detail": "Lists the photos and videos in the repo that still carry a GPS location, without changing anything. Exit 1 if there is any; run the strip task then.",
+      "type": "process",
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ai-helper/tools/strip-photo-gps.ps1",
+        "-Check"
+      ],
+      "windows": {
+        "command": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "${workspaceFolder}/ai-helper/tools/strip-photo-gps.ps1",
+          "-Check"
+        ]
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
     }
   ]
 }

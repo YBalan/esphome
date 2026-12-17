@@ -92,6 +92,7 @@ Common electronics for both modules:
 | [`tools/make-qr-sheet.ps1`](tools/make-qr-sheet.ps1) / [`tools/qr-code.ps1`](tools/qr-code.ps1), [`qr/`](qr/) | VS Code task **AI Helper: regenerate QR codes**: the printable A4 sheet of four QR codes (README, Windows, macOS and Linux zip) in `qr/`, and the PowerShell QR encoder it uses — see [Printable QR codes](#printable-qr-codes) |
 | [`tools/test-usb-semaphore.ps1`](tools/test-usb-semaphore.ps1) | VS Code task **AI Helper: test the USB semaphore**: tests an assembled ESP32-C3 semaphore plugged into this PC — Reasoning, User action, Allow permission, Done, then Idle after a minute — see [Test an assembled USB board](#test-an-assembled-usb-board) |
 | [`tools/test-unix-hooks.ps1`](tools/test-unix-hooks.ps1), [`tools/unix-test/`](tools/unix-test/) | VS Code tasks **AI Helper: test Unix install + hooks in Docker**: the mac/linux zip installed and its hooks run in a Linux container, with a fake semaphore — see [Testing the macOS and Linux install without a Mac](#testing-the-macos-and-linux-install-without-a-mac) |
+| [`tools/strip-photo-gps.ps1`](tools/strip-photo-gps.ps1) | VS Code tasks **AI Helper: strip GPS location from photos and videos** / **check photos … (no changes)**: phone photos carry the GPS position of where they were taken, and the repo is public — this removes it from every JPEG and MP4 in the repo without re-encoding the picture (originals go to the git-ignored `dist/photo-originals/`) — see [Photos](#photos) |
 | [`tools/`](tools/) | Everything that is not device source: the scripts above, the hook folders, `decode_panic.py` (crash decoder, see [Crash diagnostics](#crash-diagnostics)) and `semaphor_c3_cad.py` (FreeCAD generator of the C3 enclosures in `stl/`) |
 | `secrets.yaml` | MQTT broker settings and OTA password of the remote semaphore build only (not committed); WiFi is set on the device, see [Connect to WiFi](#connect-to-wifi) |
 
@@ -219,11 +220,13 @@ Which one: the board is plugged into **this** computer → `install-usb`; the bo
 
 The mac/linux zips carry Unix permissions (the scripts are executable and start with a `pwsh` shebang). Hooks you already have are kept; see [Claude Code](#claude-code).
 
+**An old zip replaces newer hooks.** The install copies the zip's hook scripts over the installed ones, so installing from an old download or an old extracted folder puts older scripts back (on a real PC the installed hooks were newer than the folder next to them, and installing from it would have dropped the Devin handling). Use a fresh `ai-helper-<os>.zip` (the [QR sheet](#printable-qr-codes) links always give the newest one) and delete old extracted folders. To see what an install would change, run `claude-hooks\install.ps1 -Check` from the extracted folder first (`tools/claude-hooks/install.ps1 -Check` in the zip): it only lists `differs: update ...` lines and touches nothing.
+
 **Download without building.** The GitHub workflow [`ai-helper-installers.yml`](../.github/workflows/ai-helper-installers.yml) runs after a merge to `master` that changes `ai-helper/tools/**` or `ai-helper/mqtt/README.md`: it checks the hook definitions, builds the three zips, installs the mac and linux zips in a Linux container, runs their hooks and the uninstall ([below](#testing-the-macos-and-linux-install-without-a-mac)), and only then publishes the zips and `SHA256SUMS.txt` as the assets of **one rolling release**, tag `ai-helper-latest`, which each build replaces in place. The newest zip of a platform is always at `https://github.com/YBalan/esphome/releases/download/ai-helper-latest/ai-helper-mac.zip` (`-win`, `-linux`): the link names the fixed tag, so it stays the same however many times the zips are replaced. *Actions > AI Helper installers > Run workflow* builds and checks a branch without publishing (publishing only happens from `master`); every run also keeps the zips as a workflow artifact for 30 days.
 
 ### Printable QR codes
 
-[`qr/ai-helper-qr-sheet.pdf`](qr/ai-helper-qr-sheet.pdf) is one A4 page with four cards to print and cut out (or leave together): **Start here: README** (this guide, at the section above) and the **Windows**, **macOS** and **Linux** zip. Each card has the code, what the package needs and the link in plain text, so a phone camera is enough to fetch an installer to a computer that has no clone of this repository. The same page as [`.html`](qr/ai-helper-qr-sheet.html) (print it from any browser, A4) and each code alone as an SVG (`qr/qr-readme.svg`, `qr-windows.svg`, `qr-macos.svg`, `qr-linux.svg`, for a label or a slide) are in the same folder.
+[`qr/ai-helper-qr-sheet.pdf`](qr/ai-helper-qr-sheet.pdf) is one A4 page with four cards to print and cut out (or leave together): **Start here: README** (this guide, at the section above) and the **Windows**, **macOS** and **Linux** zip. Each card has the code, what the package needs, the file to run if your hardware is a USB device (`install-usb.bat` on Windows, `install-usb.command` on a Mac, `install-usb.ps1` on Linux) and the link in plain text, so a phone camera is enough to fetch an installer to a computer that has no clone of this repository. The same page as [`.html`](qr/ai-helper-qr-sheet.html) (print it from any browser, A4) and each code alone as an SVG (`qr/qr-readme.svg`, `qr-windows.svg`, `qr-macos.svg`, `qr-linux.svg`, for a label or a slide) are in the same folder.
 
 The codes encode the links from [Download without building](#install-on-another-computer-zips): the fixed tag `ai-helper-latest` and the file name, not a build, so **a printed sheet keeps working after every merge** (each merge only replaces the zips under that tag). They change only if the repository, the release tag or the README section name changes.
 
@@ -413,15 +416,13 @@ or the VS Code tasks **`AI Helper: install Codex hooks`** / **`AI Helper: check 
 
 ### Devin
 
-*Not tested here (no Devin installed).* Devin's CLI and Desktop have Claude-format lifecycle hooks and, per [Devin's docs](https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks), also read `~/.claude/settings.json` by default (`read_config_from.claude`), so after `tools\claude-hooks\install.ps1` the [Claude Code hooks](#claude-code) should already fire in Devin sessions: no separate install, and on purpose none of ours in `%APPDATA%\devin\config.json`, which would run every hook twice. `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` and `SessionEnd` match one to one, a Devin question (`ask_user_question`) is treated like Claude's `AskUserQuestion`, and the log lines are tagged `[devin]` (Devin sets `DEVIN_PROJECT_DIR`). Devin has no `Notification` event, so its approval prompts are not covered; to light them add this to `%APPDATA%\devin\config.json` (merge it into an existing `"hooks"` object):
+**Tested live on a real Windows PC with a USB semaphore** (Devin CLI / Desktop; every status went out `via=usb` in `hook.log`): `SessionStart` -> idle, `UserPromptSubmit` and `PostToolUse` -> reasoning, `PermissionRequest` -> allow_action, and a question (`ask_user_question`) -> need_user_action (the light was seen to change). A 49-case dry run of every mode, payload filter and `Stop` classifier branch (garbage input, `request_scope` / `add_workspace_directory` -> allow_action, a background task -> reasoning, an endless task -> done, a keyword in the middle of a paragraph) passed, each with nothing on stdout and exit 0. Not observed in that session: `Stop` -> done and `SessionEnd` -> idle (the session was still open); Codex was not installed there.
 
-```json
-{ "hooks": { "PermissionRequest": [ { "hooks": [ { "type": "command", "timeout": 10,
-  "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:/Users/<you>/.claude/hooks/ai-helper/ai-helper-status-sync.ps1\" -Mode allow_action" } ] } ] } }
-```
+Devin's CLI and Desktop read `~/.claude/settings.json` by default (`read_config_from.claude`, per [Devin's docs](https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks)), so after `tools\claude-hooks\install.ps1` (or `install-usb`) the [Claude Code hooks](#claude-code) fire in Devin sessions with the commands as installed: no `.devin` config, no extra trust step, and on purpose none of ours in `%APPDATA%\devin\config.json`, which would run every hook twice. `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` and `SessionEnd` match one to one, a Devin question (`ask_user_question`) is treated like Claude's `AskUserQuestion`, `request_scope` / `add_workspace_directory` (tools that wait for an approval) give allow_action, and the log lines are tagged `[devin]` (Devin sets `DEVIN_PROJECT_DIR`). Devin has no `Notification` event; its own **`PermissionRequest`** event lights the approval prompts instead: the template puts that entry in `~/.claude/settings.json`, and the script acts on it only when `DEVIN_PROJECT_DIR` is set, so Claude Code and the others ignore it. The usage gauge is not touched under Devin (only a manual `-Override`, which stays until the next Claude Code prompt).
 
-Do not put that `PermissionRequest` hook in `~/.claude/settings.json`: Claude Code runs it before it shows its permission dialog and would delay the dialog by the script's second or so (Claude already has the `Notification` hook for this). Devin's docs do not state whether the Devin CLI runs on Windows, which shell starts a hook, the default timeout or whether hooks need trusting, so check `hook.log` after the first session. **Devin cloud sessions** run on Devin's servers: hooks there cannot reach this PC's USB port or the LAN device, so they cannot drive the light.
+**What that entry costs Claude Code.** Claude Code starts the `PermissionRequest` entry as well (the script exits at once, `result=ignored` in `hook.log`). If Claude Code waits for it before it shows a permission dialog, the dialog is delayed by one hook run: measured on a slow PC, 0.9 s with PowerShell 7 and 3.4 s with Windows PowerShell 5.1 (of which bare PowerShell start is 0.5 s and 1.1 s). A computer whose `~/.claude/settings.json` was installed before the `PermissionRequest` entry was added does not have it: `tools\claude-hooks\install.ps1 -Check` shows `differs: update settings.json (hooks block)`, and running the install adds it.
 
+**Devin cloud sessions** run on Devin's servers: hooks there cannot reach this PC's USB port or the LAN device, so they cannot drive the light.
 ---
 
 ## Build / Flash
@@ -479,6 +480,28 @@ If no Home Assistant (API client) connects for 5 minutes the device reboots. To 
 ---
 
 ## Photos
+
+> **Strip the GPS location before you commit a photo.** A phone photo carries the position where it was taken, and this repository is public. Run the VS Code task **AI Helper: strip GPS location from photos and videos** (or `tools/strip-photo-gps.ps1`), then `git add` the changed files; **AI Helper: check photos and videos for a GPS location** only lists what is still tagged. The picture is not re-encoded — pixels, size and orientation stay as they were. Removing it from a file does not remove it from older commits that already hold the tagged version.
+
+**USB semaphore (ESP32-C3), December 2026**
+
+![USB semaphore enclosures being assembled](photo/IMG_20261215_180011.jpg)
+
+*Three USB semaphores being assembled: the ESP32-C3 boards and buzzers in the printed boxes (USB-C at either end, see [Hardware](#hardware)), the three-window lids next to them, the holders at the top and the calipers used to check the fits.*
+
+![Close-up of two open USB semaphore boxes](photo/IMG_20261215_180020.jpg)
+
+*Close-up of two boxes: an ESP32-C3 SuperMini (a black and a white board variant) at the USB-C end, the buzzer in its ring at the other end, and the bar the 3-LED strip lies on.*
+
+![Two semaphores on top of a monitor](photo/IMG_20261212_111601.jpg)
+
+*Two semaphores on top of the monitor, each lit in a different status colour while an agent works in VS Code.*
+
+![The desk with the semaphores and the mouse mover](photo/laptop_screen_blurred.jpg)
+
+*The whole desk: the semaphores above the monitor and the mouse mover on the desk below it. The laptop screen is blurred.*
+
+**Assembled devices**
 
 ![Assembled device](photo/IMG_20260701_184322.jpg)
 
