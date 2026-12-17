@@ -58,11 +58,20 @@ move or reinstall PowerShell elsewhere, run the installer again (`install.ps1 -C
 Events that all four have: session start (`idle`), prompt and tool use (`reasoning`), stop (`classify-stop`), session end (`idle`).
 The rest is deliberate: the question/plan tools and the Devin permission events only exist in the Claude format, Copilot has
 `Notification` but no `PreToolUse`/`PermissionRequest` (fail-closed there), Codex has `PermissionRequest` and `Interrupt` but no
-question event. Not run on a real Devin, Codex, Mac or Linux yet; Windows is the tested platform.
+question event. Not run on a real Devin, Codex, Mac or Linux box yet; Windows is the tested platform. What is tested for
+macOS and Linux: `tools/test-unix-hooks.ps1` (VS Code task **AI Helper: test Unix install + hooks in Docker**) installs the zip in an
+Ubuntu container as a normal user, runs every installed hook command with the empty environment of an app started from Finder, and
+drives the USB transport against a fake semaphore on a pseudo-terminal.
 
 Unix limits: the Claude usage gauge (`ai-helper-usage-sync.ps1`) reads `~/.claude/.credentials.json`, but macOS keeps the Claude Code login in the
-Keychain, so there the gauge stays untouched. The macOS and Linux port discovery was tested on Linux only with a pseudo-terminal pair
-and on macOS only against a sample `ioreg` tree: check it with a real board (`install-usb` prints the port, or its error).
+Keychain, so there the gauge stays untouched. The macOS port discovery has only run against a sample `ioreg` tree (the container test, and
+by hand on a pseudo-terminal), the Linux one (`/sys`) never against a real board: check it once with a real board (`install-usb` prints the
+port, or its error). Also check once that opening and closing the port does not reset the ESP32-C3 (on Windows it does not, 40 opens in a
+row were tested): read the board's uptime, send a few hooks, read it again; it must keep counting up. On a Mac (replace the port):
+
+    pwsh -NoProfile -Command '$p=New-Object IO.Ports.SerialPort "/dev/cu.usbmodemXXXX",115200; $p.DtrEnable=$false; $p.RtsEnable=$false; $p.ReadTimeout=1000; $p.Open(); $p.WriteLine("ping"); 1..20 | %{ try{ $l=$p.ReadLine(); if($l -like "@pong*"){ $l; break } }catch{} }; $p.Close()'
+
+It prints `@pong <uptime seconds>`.
 
 GitHub Copilot (CLI and the desktop app) has its **own user-level hooks** in `~/.copilot/hooks/`, installed
 from the esphome repo's `ai-helper/tools/copilot-hooks/` — see its README for the mapping and installer. They reuse
