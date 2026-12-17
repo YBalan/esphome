@@ -9,10 +9,12 @@ VS Code task: "AI Helper: build install zips (win, mac, linux)".
   pwsh -NoProfile -File ai-helper/tools/make-installer-zips.ps1
 
 Every zip holds ONE folder (ai-helper-<platform>\) that has the layout of the repo's ai-helper\ folder where it matters:
-  README.txt, the launchers (install-usb, install-mqtt, diagnose-mqtt, set-idle), mqtt\README.md and tools\ with the four
-  scripts plus claude-hooks\, copilot-hooks\ and codex-hooks\ (Devin uses the Claude hooks). The two roles are in every zip:
+  README.txt, the launchers (install-usb, install-mqtt, install-webhook, diagnose-mqtt, set-idle, uninstall), mqtt\README.md and
+  tools\ with the six scripts plus claude-hooks\, copilot-hooks\ and codex-hooks\ (Devin uses the Claude hooks). The three roles are in every zip:
   install-usb   the semaphore is plugged into THIS computer (COM port / serial device, no network)
   install-mqtt  the semaphore is elsewhere: the hooks publish to an MQTT broker (AWS WorkSpace, remote dev box)
+  install-webhook  the semaphore is on the same network (WiFi): the hooks call its HTTP webhook (address asked once)
+  uninstall     takes the hooks out again, and only ours (hooks of other tools stay, also in the same files)
 The launchers are generated here (a few lines each, they only start the PowerShell script of the same name), so the repo
 holds one implementation, the .ps1 files. Nothing else is needed on the other computer: no git, VS Code or ESPHome.
 
@@ -35,7 +37,7 @@ if (-not $OutDir) { $OutDir = Join-Path $root 'dist' }
 $built = Get-Date -Format 'yyyy-MM-dd HH:mm'
 
 # ---- what goes in (names are relative to ai-helper/, with forward slashes) ---------------------------------------
-$scripts = 'install-usb', 'install-mqtt', 'diagnose-mqtt', 'set-idle'
+$scripts = 'install-usb', 'install-mqtt', 'install-webhook', 'diagnose-mqtt', 'set-idle', 'uninstall'
 $items = New-Object System.Collections.Generic.List[object]
 foreach ($s in $scripts) { $items.Add(@{ from = (Join-Path $root "tools/$s.ps1"); name = "tools/$s.ps1"; script = $true }) }
 foreach ($dir in 'claude-hooks', 'copilot-hooks', 'codex-hooks') {
@@ -51,7 +53,7 @@ foreach ($i in $items) { if (-not (Test-Path $i.from)) { throw "Missing file: $(
 
 # the files the installers refuse to run without
 $required = @(
-  'tools/install-usb.ps1', 'tools/install-mqtt.ps1', 'tools/diagnose-mqtt.ps1', 'tools/set-idle.ps1',
+  'tools/install-usb.ps1', 'tools/install-mqtt.ps1', 'tools/install-webhook.ps1', 'tools/diagnose-mqtt.ps1', 'tools/set-idle.ps1', 'tools/uninstall.ps1',
   'tools/claude-hooks/install.ps1', 'tools/claude-hooks/settings-hooks.json', 'tools/claude-hooks/ai-helper-status-sync.ps1',
   'tools/claude-hooks/ai-helper-usage-sync.ps1', 'tools/claude-hooks/ai-helper-usb.ps1',
   'tools/copilot-hooks/install.ps1', 'tools/copilot-hooks/ai-helper.json',
@@ -65,8 +67,10 @@ foreach ($need in $required) {
 $launcherText = @{
   'install-usb'   = 'Installs the AI Helper hooks for the USB semaphore plugged into this computer.'
   'install-mqtt'  = 'Installs the AI Helper hooks for a computer WITHOUT the semaphore (they publish to an MQTT broker).'
+  'install-webhook' = 'Installs the AI Helper hooks for the WiFi semaphore on your network (they call its HTTP webhook; asks for its address).'
   'diagnose-mqtt' = 'Finds where the chain breaks when the semaphore does not react (settings, hooks, broker, semaphore).'
   'set-idle'      = 'Puts the semaphore back to Idle (e.g. after Ctrl+C in an agent, which runs no hook).'
+  'uninstall'     = 'Removes the AI Helper hooks again (only ours: hooks of other tools stay) and asks before it changes anything.'
 }
 
 function New-BatLauncher([string]$name) {
@@ -126,6 +130,8 @@ Turning the light off without Home Assistant or the web page:
 Hooks you already have are kept: the installers merge theirs into your agent settings and only replace older copies of
 their own scripts. It is safe to run them again; what is replaced is first copied to ~/.claude/backups, ~/.copilot/backups
 and ~/.codex/backups. Agents: Claude Code (Devin reads the same hooks), GitHub Copilot, OpenAI Codex (add the word codex).
+Taking the hooks out again removes ONLY the AI Helper's: every other hook (also one in the same file or group) and every other
+setting stays, and what is changed is copied to <agent folder>/backups/ai-helper-uninstall-<time> first. -Check shows what would go.
 "@
   switch ($platform) {
     'win' { return @"
@@ -149,9 +155,24 @@ B. The semaphore is somewhere else; this PC is an AWS WorkSpace or a remote dev 
         install-mqtt.bat uninstall    back to the default transport
    2. If the light does not react: double-click diagnose-mqtt.bat; it finds where the chain breaks.
    3. Restart your agents. The full guide (broker, flashing the semaphore) is mqtt\README.md.
+
+C. The semaphore is on your WiFi / network (the one with the web page and the webhook; this PC reaches it directly)
+   1. Find its IP address (your router's device list, "ai-semaphore"; or open http://ai-semaphore.local/).
+   2. Double-click install-webhook.bat. It asks for the address, checks that the semaphore answers, installs the hooks,
+      sets AI_HELPER_TRANSPORT=http (WiFi only), and shows Reasoning for 2 seconds, then Idle.
+        install-webhook.bat -Address 192.168.1.50       no question (also: ai-semaphore.local, 192.168.1.50:8080)
+        install-webhook.bat -Address 192.168.1.50 claude    only Claude Code (also: copilot, codex)
+        install-webhook.bat -Transport both              WiFi AND a USB semaphore on the same desk
+   3. Restart your agents.
+
+D. Remove the hooks again
+   Double-click uninstall.bat. It lists what it will remove and asks first; hooks of other tools stay.
+        uninstall.bat -Check      only list what would be removed (changes nothing)
+        uninstall.bat claude      only Claude Code (also: copilot, codex); -Yes does not ask; -KeepSettings keeps the broker settings
+   Restart your agents afterwards.
 $tail
 Needs Windows PowerShell 5.1 (part of Windows 10/11); nothing to install.
-Back to the WiFi webhook: reg delete HKCU\Environment /v AI_HELPER_TRANSPORT /f
+Back to the default transport (USB first, the WiFi webhook when there is no USB board): reg delete HKCU\Environment /v AI_HELPER_TRANSPORT /f
 "@ }
     'mac' { return @"
 AI Helper - hooks for macOS (the semaphore shows what your coding agent is doing)
@@ -171,10 +192,21 @@ B. The semaphore is somewhere else (this Mac reaches it through an MQTT broker)
    base. Then diagnose-mqtt.command if the light does not react. Full guide: mqtt/README.md.
    Or in Terminal:   sh install-mqtt.command            sh install-mqtt.command uninstall
 
+C. The semaphore is on your WiFi / network (the one with the web page and the webhook; this Mac reaches it directly)
+   Find its IP address (your router's device list, "ai-semaphore"; or open http://ai-semaphore.local/), then double-click
+   install-webhook.command: it asks for the address, checks that the semaphore answers, installs the hooks, selects the
+   http transport (WiFi only) and shows Reasoning for 2 seconds, then Idle.
+   Or in Terminal:   sh install-webhook.command -Address 192.168.1.50       sh install-webhook.command -Address ai-semaphore.local claude
+   (-Transport both: WiFi and a USB semaphore on the same desk.)
+
+D. Remove the hooks again
+   Double-click uninstall.command. It lists what it will remove and asks first; hooks of other tools stay.
+   Or in Terminal:   sh uninstall.command -Check        (only list)       sh uninstall.command claude       sh uninstall.command -Yes
+
 macOS may refuse a downloaded .command ("unidentified developer"): right-click it, choose Open, or use the sh form above.
 Restart your agents afterwards.
 $tail
-Back to the WiFi webhook: delete ~/.ai-helper/transport
+Back to the default transport (USB first, the WiFi webhook without a USB board): delete ~/.ai-helper/transport
 "@ }
     default { return @"
 AI Helper - hooks for Linux (the semaphore shows what your coding agent is doing)
@@ -195,10 +227,20 @@ B. The semaphore is somewhere else (this machine reaches it through an MQTT brok
    pwsh -NoProfile -File tools/diagnose-mqtt.ps1               when the light does not react
    Full guide: mqtt/README.md.
 
+C. The semaphore is on your WiFi / network (the one with the web page and the webhook; this machine reaches it directly)
+   pwsh -NoProfile -File tools/install-webhook.ps1                          asks for its address (router's device list, "ai-semaphore")
+   pwsh -NoProfile -File tools/install-webhook.ps1 -Address 192.168.1.50    no question; also ai-semaphore.local, 192.168.1.50:8080
+   It checks that the semaphore answers, installs the hooks, selects the http transport (WiFi only; -Transport both adds a
+   USB semaphore) and shows Reasoning for 2 seconds, then Idle. A choice of agents: ... -Address 192.168.1.50 claude,codex
+
+D. Remove the hooks again (asks first; hooks of other tools stay)
+   pwsh -NoProfile -File tools/uninstall.ps1 -Check            only list what would be removed (changes nothing)
+   pwsh -NoProfile -File tools/uninstall.ps1                   all agents (or: claude, copilot, codex; -Yes does not ask)
+
 The scripts are executable and start with a pwsh shebang, so ./tools/install-usb.ps1 works too.
 Restart your agents afterwards.
 $tail
-Set Idle now: pwsh -NoProfile -File tools/set-idle.ps1       Back to the WiFi webhook: delete ~/.ai-helper/transport
+Set Idle now: pwsh -NoProfile -File tools/set-idle.ps1       Back to the default transport (USB first, the WiFi webhook without a USB board): delete ~/.ai-helper/transport
 "@ }
   }
 }

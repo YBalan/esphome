@@ -25,7 +25,8 @@
 # skipped as well: it has no hook-accessible usage feed and this figure would be wrong for it.
 
 param(
-  [string]$DeviceIp = "172.16.1.15",
+  # empty = the address of the WiFi semaphore from AI_HELPER_WEBHOOK_HOST / ~/.ai-helper/webhook (install-webhook), else 172.16.1.15
+  [string]$DeviceIp = "",
   [string]$EntityName = "AI Helper Usage Remaining",
   [string]$SourceEntityName = "AI Helper Usage Source",
   [string]$Source = "Claude Code",
@@ -108,12 +109,15 @@ $usbHelper = Join-Path $PSScriptRoot "ai-helper-usb.ps1"
 if (Test-Path -LiteralPath $usbHelper) {
   . $usbHelper
 } else {
+  function Get-AiHelperWebhookHost { return "172.16.1.15" }
   function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http) {
     $ok = $false
     try { $ok = [bool](& $Http) } catch {}
     return @{ sent = $ok; via = $(if ($ok) { "http" } else { "" }); why = "" }
   }
 }
+
+if (-not $DeviceIp) { $DeviceIp = Get-AiHelperWebhookHost }
 
 # Returns $true when the device took the value.
 function Invoke-DeviceSet($entityKind, $entityName, $value) {

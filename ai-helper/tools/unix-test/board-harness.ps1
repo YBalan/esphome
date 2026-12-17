@@ -42,6 +42,12 @@ Check 'the board received the ping and the 7 lines, in order, first' ((($rx | Se
 Check 'the board received exactly 1 + 7 + 40 + 1 lines (nothing lost, nothing sent twice)' ($rx.Count -eq 49) ('-> ' + $rx.Count)
 Check 'no received line has a CR or a control character' (@($rx | Where-Object { $_ -match '[\x00-\x1F]' }).Count -eq 0) ''
 
+# what tools/test-usb-semaphore.ps1 relies on: the board's replies come back to the caller, and get reports the last status
+$r = Send-AiHelperUsb -Lines @('need_user_action', 'get')
+Check 'the replies are returned: "@ok need_user_action", then "@status Need User Action"' (($r.ok -eq $true) -and ((@($r.replies) -join '|') -ceq '@ok need_user_action|@status Need User Action')) ('-> ' + (@($r.replies) -join '|'))
+$r = Send-AiHelperUsb -Lines @('ping', 'idle', 'get')
+Check 'ping, idle, get in one session: "@pong ...", "@ok idle", "@status Idle"' (($r.ok -eq $true) -and ((@($r.replies) -join '|') -ceq '@pong 42|@ok idle|@status Idle')) ('-> ' + (@($r.replies) -join '|'))
+
 # last: the board is "unplugged" (ioreg still lists it, the device node is gone)
 Remove-Item -LiteralPath $port -Force -ErrorAction SilentlyContinue
 $r = Send-AiHelperUsb -Lines 'ping'

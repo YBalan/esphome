@@ -324,6 +324,7 @@ if (Test-Path -LiteralPath $usbHelper) {
   . $usbHelper
 } else {
   function Get-AiHelperTransport { return "http" }
+  function Get-AiHelperWebhookHost { return "172.16.1.15" }
   function Find-AiHelperUsbPort { return $null }
   function Test-AiHelperDelivered([string]$Via) { return ($Via -like "*http*") }
   function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http, [switch]$Force) {
@@ -371,7 +372,7 @@ function Invoke-StatusWebhook($status) {
     return "kept need_user_action"
   }
 
-  $uri = "http://172.16.1.15/button/{0}/press" -f $endpointMap[$status]
+  $uri = "http://{0}/button/{1}/press" -f (Get-AiHelperWebhookHost), $endpointMap[$status]
   $http = {
     try {
       Invoke-WebRequest -Uri $uri -Method Post -Body "" -TimeoutSec 5 -UseBasicParsing | Out-Null

@@ -17,7 +17,10 @@ semaphore, HTTP webhook as the fallback), there is no second implementation. Aft
 
 or the VS Code task **`AI Helper: install Copilot hooks`** (`AI Helper: check Copilot hooks (no changes)` is the
 read-only check; exit code 1 = not in sync). The installer backs up whatever it changes to
-`~/.copilot/backups/ai-helper-install-<time>/` and is safe to repeat. To change a hook, edit the repo copy, run
+`~/.copilot/backups/ai-helper-install-<time>/` and is safe to repeat. `install.ps1 -Uninstall` (add `-Check` to only list;
+usually run through [`../uninstall.ps1`](../uninstall.ps1)) takes it out again: it removes the scripts in `hooks/ai-helper/` and the
+hooks of ours from `ai-helper.json` (the file goes when no other hook is in it), and leaves every other `*.json` in `hooks/` and
+every hook of another tool alone; the old files are copied to `~/.copilot/backups/ai-helper-uninstall-<time>/` first. To change a hook, edit the repo copy, run
 `install.ps1` again, and restart the Copilot session (hooks are read at session start). The usage-sync script is
 **not** installed: it reports the **Claude** plan and Copilot has no hook-accessible usage feed, so nothing sets
 the gauge for Copilot.

@@ -16,6 +16,10 @@
 #                    30 seconds: hooks run synchronously and PostToolUse fires on every tool call.
 # The process environment wins; when it has no value the stored value is used, so a change takes effect in sessions that
 # are already running: on Windows the stored user variable (setx), on every OS the first line of ~/.ai-helper/transport.
+# AI_HELPER_WEBHOOK_HOST (environment, optional): where the WiFi semaphore's web server is, for the HTTP webhook: an IP address or
+#   a name, with ":port" if it is not 80 (192.168.1.50, ai-semaphore.local). Same order as the transport: the process
+#   environment, on Windows the stored user variable, the first line of ~/.ai-helper/webhook (written by install-webhook),
+#   else 172.16.1.15, the address these scripts always used. Anything that is not a plain host[:port] is ignored.
 # AI_HELPER_MQTT_CONFIG (environment, optional): path of the MQTT settings file, default ~/.ai-helper/mqtt.json
 #   {"host":"...","port":8883,"username":"...","password":"<see below>","base":"ai-helper/<id>"}
 #   password: on Windows the hex of a DPAPI blob for this user (ConvertTo-AiHelperProtectedText), useless on another PC or
@@ -79,6 +83,36 @@ function Get-AiHelperTransport {
   }
   if ($t -in @('usb', 'http', 'both', 'mqtt')) { return $t }
   return 'auto'
+}
+
+# The address of the WiFi semaphore for the HTTP webhook (see AI_HELPER_WEBHOOK_HOST above). ConvertTo-AiHelperWebhookHost
+# turns what a person typed (http://192.168.1.50/, 192.168.1.50:8080, ai-semaphore.local) into host[:port], or $null when it
+# is not a plain host name / address: the value ends up in a URL, so nothing else (a path, a query, a user@) gets through.
+$script:AiHelperDefaultWebhookHost = '172.16.1.15'
+function ConvertTo-AiHelperWebhookHost([string]$Text) {
+  $t = ([string]$Text).Trim() -replace '^[Hh][Tt][Tt][Pp]://', '' -replace '/+$', ''
+  if ($t -match '^[A-Za-z0-9]([A-Za-z0-9.-]{0,250}[A-Za-z0-9])?(:[0-9]{1,5})?$') {
+    if ($t -match ':([0-9]+)$' -and [int]$Matches[1] -gt 65535) { return $null }
+    return $t
+  }
+  return $null
+}
+
+function Get-AiHelperWebhookHost {
+  $candidates = New-Object System.Collections.Generic.List[string]
+  $candidates.Add([string]$env:AI_HELPER_WEBHOOK_HOST)
+  if ($script:AiHelperWindows) {
+    try { $candidates.Add([string][Environment]::GetEnvironmentVariable('AI_HELPER_WEBHOOK_HOST', 'User')) } catch {}
+  }
+  try {
+    $file = Join-Path (Get-AiHelperDataDir) 'webhook'
+    if (Test-Path -LiteralPath $file) { $candidates.Add([string](Get-Content -LiteralPath $file -TotalCount 1)) }
+  } catch {}
+  foreach ($c in $candidates) {
+    $h = ConvertTo-AiHelperWebhookHost $c
+    if ($h) { return $h }
+  }
+  return $script:AiHelperDefaultWebhookHost
 }
 
 # True when the last delivery of a status ($Via, as stored by Invoke-AiHelperSend: 'usb', 'http', 'usb+http') already
@@ -196,7 +230,7 @@ function Find-AiHelperUsbPortUnix {
   return $null
 }
 
-# Sends command lines to the board and checks each reply. Returns @{ ok = bool; detail = text }.
+# Sends command lines to the board and checks each reply. Returns @{ ok = bool; detail = text; replies = string[] (when ok) }.
 # Windows gives a COM port to one process at a time and hooks fire in parallel (Claude and Copilot, parallel
 # tool calls), so a named mutex orders them; a port held by a serial monitor, `esphome logs` or a flash is "busy".
 function Send-AiHelperUsb([string[]]$Lines, [int]$TimeoutMs = 1000) {
@@ -226,6 +260,7 @@ function Send-AiHelperUsb([string[]]$Lines, [int]$TimeoutMs = 1000) {
       }
     }
 
+    $replies = New-Object System.Collections.Generic.List[string]
     foreach ($line in $Lines) {
       $sp.DiscardInBuffer()
       $sp.WriteLine($line)
@@ -238,8 +273,11 @@ function Send-AiHelperUsb([string[]]$Lines, [int]$TimeoutMs = 1000) {
       }
       if (-not $reply) { return @{ ok = $false; detail = "$port no reply" } }
       if ($reply -notmatch '^@(ok|pong|status)\b') { return @{ ok = $false; detail = "$port said $reply" } }
+      $replies.Add($reply)
     }
-    return @{ ok = $true; detail = $port }
+    # replies: the board's answer to each line, in order ('@ok done', '@pong 42', '@status Idle'); the hooks ignore it,
+    # tools/test-usb-semaphore.ps1 checks it.
+    return @{ ok = $true; detail = $port; replies = @($replies) }
   } catch {
     return @{ ok = $false; detail = "$port error: $($_.Exception.Message)" }
   } finally {

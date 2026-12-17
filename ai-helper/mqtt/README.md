@@ -9,7 +9,7 @@ agents on the WorkSpace --publish--> MQTT broker (free, in the cloud) <--subscri
 
 The board connects to your WiFi by itself; no PC has to be switched on next to it (a USB charger is enough). Nothing runs
 in the background on the WorkSpace. If your agents run on the same PC as the board, you do not need this: use
-`install-usb` (`install-usb.bat` in the zip).
+`install-usb` (`install-usb.bat` in the zip); if the board and the agents are on the same network, `install-webhook` is simpler.
 
 **You need:** the ESP32-C3 semaphore and a USB data cable, WiFi at the board's place (2.4 GHz, with a password), a PC
 with **Python 3.12 or newer** for the one-time flashing (check: open PowerShell and run `python --version`; if it is missing or older run
@@ -112,7 +112,7 @@ Give Claude Code on the WorkSpace any task. The light goes to Reasoning, and to 
 
 The installers check the login and whether the semaphore is online, and say so; "published" alone only means the broker accepted the message.
 
-To go back to the default: `install-mqtt.bat uninstall` on the WorkSpace (`diagnose-mqtt.bat` shows where the chain breaks).
+To go back to the default transport: `install-mqtt.bat uninstall` on the WorkSpace (`diagnose-mqtt.bat` shows where the chain breaks). To take the hooks out of the WorkSpace altogether, run `uninstall.bat`: it removes only the AI Helper's hooks (those of other tools stay), the transport setting and the MQTT settings (`-Check` lists first; see [Uninstall](../README.md#uninstall)).
 
 ## How it behaves
 

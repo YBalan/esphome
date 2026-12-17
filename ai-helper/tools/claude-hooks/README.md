@@ -21,12 +21,19 @@ same event, and Claude runs all hooks of an event, so both run. Whatever it chan
 `install.ps1 -Check` lists differences without changing anything (exit code 1 = not in sync). Claude sessions
 read hooks at start, so restart them afterwards.
 
+**Uninstall.** `install.ps1 -Uninstall` (add `-Check` to only list; usually run through `../uninstall.ps1`, which also
+handles the transport setting and the other agents) removes the scripts it copied and the hooks whose command runs
+`ai-helper-status-sync.ps1` / `ai-helper-usage-sync.ps1`, nothing else: your own hooks (also one in a group with ours),
+other events and other settings stay; an emptied group, event or `settings.json` goes. An unreadable `settings.json` is
+left alone (nothing is changed), the file is read back after writing and the backup restored on a difference, and what
+changed is copied to `~/.claude/backups/ai-helper-uninstall-<time>/` first.
+
 **Platforms.** Windows (PowerShell 5.1 or 7), macOS and Linux (PowerShell 7, `pwsh`). The scripts are the same everywhere; only the
 hook command and a few OS details differ, and the installer picks them:
 
 | | Windows | macOS / Linux |
 |---|---|---|
-| install | `install-usb` / `install-mqtt` (`.bat` in the zip; `tools/install-usb.ps1` from a clone) or `install.ps1` | `install-usb.command` / `install-mqtt.command` (macOS zip), `pwsh -File tools/install-usb.ps1` (Linux), or `pwsh -File install.ps1` (macOS: `brew install --cask powershell` once) |
+| install | `install-usb` / `install-webhook` / `install-mqtt` (`.bat` in the zip; `tools/install-usb.ps1` from a clone) or `install.ps1` | `install-usb.command` / `install-webhook.command` / `install-mqtt.command` (macOS zip), `pwsh -File tools/install-usb.ps1` (Linux), or `pwsh -File install.ps1` (macOS: `brew install --cask powershell` once) |
 | hook command (generated from the `{{POWERSHELL}}` / `{{HOME}}` template in `settings-hooks.json`) | `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '... $env:USERPROFILE ...'` | `'/opt/homebrew/bin/pwsh' -NoProfile -Command '... $HOME ...'` (the absolute path the installer found, see below) |
 | the board's port | found through the registry (`COMn`) | macOS `/dev/cu.usbmodem*` (found with `ioreg`), Linux `/dev/ttyACM*` (found in `/sys`); VID 303A, PID 1001 |
 | stored transport setting | `setx AI_HELPER_TRANSPORT` (user variable) | `~/.ai-helper/transport` (first line; also read on Windows) |

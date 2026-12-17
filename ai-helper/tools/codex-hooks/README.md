@@ -34,6 +34,12 @@ or the VS Code tasks **`AI Helper: install Codex hooks`** / **`AI Helper: check 
 
 Hooks in `config.toml` (`[hooks]` tables) are not touched. Codex loads both files and warns when a layer has both.
 
+**Uninstall:** `install.ps1 -Uninstall` (add `-Check` to only list; usually run through [`../uninstall.ps1`](../uninstall.ps1), or
+`uninstall codex` from the zips) removes the scripts in `~/.codex/hooks/ai-helper/` and the hooks that run
+`ai-helper-status-sync.ps1` from `hooks.json`; your own hooks (also in the same group), other keys such as `notify`, and
+`config.toml` stay, and `hooks.json` is deleted only when nothing else was in it. The old files are copied to
+`~/.codex/backups/ai-helper-uninstall-<time>/` first.
+
 **Then run `/hooks` in Codex and trust the AI Helper hooks.** Codex does not run a hook it has not reviewed, the trust
 is tied to the hook's hash, and a changed hook (after re-running the installer with a changed template) must be
 trusted again. Restart Codex sessions afterwards: hooks are read when a session starts.

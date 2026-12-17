@@ -10,6 +10,35 @@ Both modules share one ESPHome codebase and can be flashed together on one board
 
 ---
 
+## Connect to WiFi
+
+Every AI Helper device is connected the same way, once, from a phone or a laptop. **No WiFi name or password is written into the firmware** (there is nothing to put in `secrets.yaml`): you enter them in the device's own setup page, and the device keeps them in its flash, so they survive every later update.
+
+1. **Flash the board once over USB** ([Build / Flash](#build--flash); the USB semaphore: [Flash and OTA](#usb-semaphore-esp32-c3)). A board with no saved network starts its own **setup network** as soon as it boots.
+2. **Join the setup network** from the WiFi list of a phone or laptop. The name depends on the build, the password is `password` for all of them:
+
+   | Build | Setup network |
+   |---|---|
+   | `ai-helper-device.yaml` (semaphore + mouse mover) | `AP-AI-Helper` |
+   | `semaphore-webhook-device.yaml` (WiFi semaphore) | `AP-AI-Semaphore` |
+   | `semaphore-usb-device.yaml`, `semaphore-mqtt-device.yaml` (ESP32-C3) | `AP-AI-Sem-USB` |
+   | `mouse-mover-device.yaml` | `AP-Mouse-Mover` |
+
+   A device with the LCD shows the name on its first line (`AP:AP-Mouse-Mover`) while it has no network.
+3. **Enter your network.** The setup page (a "captive portal", the same as a hotel WiFi sign-in) opens by itself after joining; if it does not, open `http://192.168.4.1` in a browser. Pick your network from the list, enter its password and press **Save**.
+4. The board restarts, joins your network and its setup network disappears. That is all; the status light works from here on.
+
+**Good to know**
+
+- **2.4 GHz only.** The ESP32 does not see a 5 GHz-only network (a router that offers one name for both bands is fine). Open and WPA2 / WPA3 *personal* networks work; networks that ask for a web login after joining, or WPA2-Enterprise, do not.
+- **Wrong or changed network.** If the saved network cannot be reached (new router, changed password, the board moved to another place), the setup network comes back by itself after about a minute: repeat steps 2-4.
+- **Switch the network while the old one still works.** Press **WiFi Forget** (the button `<device name> WiFi Forget`, on the device's web page or in Home Assistant). It deletes only the WiFi credentials (every other setting stays), reboots, and after about a minute the setup network is there again.
+- **Find the board afterwards.** Its web page is at `http://<device name>.local/` (`ai-semaphore`, `ai-semaphore-usb`, `ai-helper`, `mouse-mover`), or look up that name in the router's client list; the **WiFi Name** entity shows which network it joined. The address is what [`install-webhook`](#webhook-setup-for-claude-code-and-copilot) asks for on a computer that talks to the WiFi semaphore.
+- **The USB semaphore works without WiFi** (the hooks use the cable); WiFi adds Home Assistant, the web page and updates over the air. The MQTT build needs a network with internet access: [`mqtt/README.md`](mqtt/README.md).
+- The setup network is only up while the board has no network, but its password is in this repository: to change it, set `ap_password` (8 characters or more) in the device's `substitutions` and flash again.
+
+---
+
 ## Hardware
 
 3D-printable enclosure parts are in [`stl/`](stl/):
@@ -56,11 +85,15 @@ Common electronics for both modules:
 | [`tools/codex-hooks/`](tools/codex-hooks/) | OpenAI Codex **user-level** hooks for the semaphore (Codex CLI and the Codex part of the ChatGPT desktop app; same status script): `hooks.template.json`, `install.ps1` — see [OpenAI Codex](#openai-codex) |
 | [`tools/copilot-hooks/`](tools/copilot-hooks/) | GitHub Copilot **user-level** hooks for the semaphore (status light, reusing the same status script): `ai-helper.json`, `install.ps1` — see [GitHub Copilot](#github-copilot) |
 | [`tools/install-usb.ps1`](tools/install-usb.ps1) | Hook install for a computer that only has the USB semaphore (Claude + Copilot hooks, `AI_HELPER_TRANSPORT=usb`, pings the board) — see [USB semaphore](#usb-semaphore-esp32-c3) |
+| [`tools/install-webhook.ps1`](tools/install-webhook.ps1) | Hook install for a computer that talks to the WiFi semaphore over HTTP (asks for its address, checks that it answers, Claude + Copilot hooks, `AI_HELPER_TRANSPORT=http`, blinks the light) — see [Webhook setup](#webhook-setup-for-claude-code-and-copilot) |
+| [`tools/uninstall.ps1`](tools/uninstall.ps1) | Takes the hooks out again (all agents or one), removing only the AI Helper's: hooks of other tools stay, also in the same files; `-Check` lists, nothing is changed without asking — see [Uninstall](#uninstall) |
 | [`tools/diagnose-mqtt.ps1`](tools/diagnose-mqtt.ps1), [`tools/set-idle.ps1`](tools/set-idle.ps1), [`tools/check-hooks.ps1`](tools/check-hooks.ps1) | Where the MQTT chain breaks; back to Idle on demand; static check that the Claude/Copilot/Codex hook definitions agree |
 | [`tools/make-installer-zips.ps1`](tools/make-installer-zips.ps1) | VS Code task **AI Helper: build install zips (win, mac, linux)**: writes `dist/ai-helper-win.zip`, `-mac.zip` and `-linux.zip`, the packages for another computer — see [Install on another computer](#install-on-another-computer-zips) |
+| [`tools/make-qr-sheet.ps1`](tools/make-qr-sheet.ps1) / [`tools/qr-code.ps1`](tools/qr-code.ps1), [`qr/`](qr/) | VS Code task **AI Helper: regenerate QR codes**: the printable A4 sheet of four QR codes (README, Windows, macOS and Linux zip) in `qr/`, and the PowerShell QR encoder it uses — see [Printable QR codes](#printable-qr-codes) |
+| [`tools/test-usb-semaphore.ps1`](tools/test-usb-semaphore.ps1) | VS Code task **AI Helper: test the USB semaphore**: tests an assembled ESP32-C3 semaphore plugged into this PC — Reasoning, User action, Allow permission, Done, then Idle after a minute — see [Test an assembled USB board](#test-an-assembled-usb-board) |
 | [`tools/test-unix-hooks.ps1`](tools/test-unix-hooks.ps1), [`tools/unix-test/`](tools/unix-test/) | VS Code tasks **AI Helper: test Unix install + hooks in Docker**: the mac/linux zip installed and its hooks run in a Linux container, with a fake semaphore — see [Testing the macOS and Linux install without a Mac](#testing-the-macos-and-linux-install-without-a-mac) |
 | [`tools/`](tools/) | Everything that is not device source: the scripts above, the hook folders, `decode_panic.py` (crash decoder, see [Crash diagnostics](#crash-diagnostics)) and `semaphor_c3_cad.py` (FreeCAD generator of the C3 enclosures in `stl/`) |
-| `secrets.yaml` | WiFi/MQTT credentials (not committed) |
+| `secrets.yaml` | MQTT broker settings and OTA password of the remote semaphore build only (not committed); WiFi is set on the device, see [Connect to WiFi](#connect-to-wifi) |
 
 Every flashable ESPHome entry file is named `*-device.yaml`; the other `ai-helper-*.yaml` files are packages they include. **Scripts are PowerShell only** (`tools/*.ps1`): Windows PowerShell 5.1 is on every Windows, PowerShell 7 runs the same files on macOS and Linux, so there is one implementation of the hooks and the installers, not a `.bat`/`.sh`/Python copy per OS. The zips add a few generated lines of launcher (`.bat` on Windows, `.command` on macOS) so a double-click works.
 
@@ -112,12 +145,33 @@ Try it from any terminal on the port (DTR/RTS off), or from PowerShell: `. tools
 |---|---|
 | `AI_HELPER_TRANSPORT` | `auto` (default): USB, HTTP only if USB failed, so **a WiFi semaphore next to a working USB one stays dark**. `usb`: USB only. `http`: HTTP only (the old behaviour). `both`: update both devices, e.g. the WiFi device and the USB one on the same desk. |
 | `AI_HELPER_USB_SERIAL` | The board's USB serial number (its MAC, any separators, e.g. `34:CD:B0:D1:2E:5C`) to use one specific board when several ESP32 boards with native USB are plugged in. |
+| `AI_HELPER_WEBHOOK_HOST` | Address of the WiFi semaphore for the HTTP webhook (`192.168.1.50`, `ai-semaphore.local`, `:port` if not 80); default `172.16.1.15`. `install-webhook` stores it in `~/.ai-helper/webhook` instead, see [Webhook setup](#webhook-setup-for-claude-code-and-copilot). |
 
 Set one for every session with `setx AI_HELPER_TRANSPORT both`. The scripts read the process environment first and, when it has no value, the stored user value (`HKCU\Environment`), so agent sessions that were started before the `setx` pick it up on the next hook without a restart (an unset or unknown value means `auto`). A repeated status is skipped as `unchanged` only when the wanted transport(s) already got it: with `both` a status that reached only the USB board is still sent to the WiFi device (`hook.log`: `sent via=usb+http`, then `unchanged`). On a computer that only has the USB semaphore (no VS Code, no git needed) use the zip for its OS ([Install on another computer](#install-on-another-computer-zips)) and run `install-usb` (`install-usb.bat` on Windows; from a clone `tools/install-usb.ps1`). It installs the Claude Code and Copilot hooks (`claude`, `copilot` or `codex` after it for a choice), sets `AI_HELPER_TRANSPORT=usb` so the hooks use the COM port only, and pings the board to show that it was found. `hook.log` shows what happened: `result=sent via=usb`, `sent via=http (usb: COM5 busy)`, `sent via=usb+http`.
 
 **Back to Idle without Home Assistant or the web page.** Three ways, which stack: (1) *Done* returns to *Idle* by itself after **Done Auto Idle** minutes (10 on the C3, `0` = never; changed on the device's web page; the WiFi semaphore ships with `0`); (2) starting and closing a Claude Code or Copilot session sends `idle` (the `SessionStart` and `SessionEnd` hooks, to whichever semaphore `AI_HELPER_TRANSPORT` selects, so the WiFi device gets it too with `http` or `both`); (3) [`tools/set-idle.ps1`](tools/set-idle.ps1) (`set-idle.bat` / `.command` in the zip) sends it on demand and says whether it arrived, from any folder: copy it to the Desktop or pin it. Use it after interrupting Claude Code with Ctrl+C, which runs no hook and leaves the light on *Reasoning*. The hook entry has `timeout: 10`, which Claude Code honours when it exits: tested on 2.1.339, a one-line `claude -p` session logged `Stop` -> `done` and then `SessionEnd` -> `idle` (`sent via=http`) as it closed, with each run taking 1.5-2.5 s. Older Claude Code builds cut `SessionEnd` hooks off after about 1.5 s; if the light stays on after you close a session there, raise it with `setx CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS 10000`, or rely on the Done timer and `set-idle`.
 
 **One program at a time.** Windows gives a COM port to a single process. The hooks serialise themselves with a named mutex (several can fire at once), but `esphome logs --device COMx`, a serial monitor or a flash holds the port: the hooks then fall back to HTTP (about half a second slower). Read the logs over WiFi instead: `esphome logs semaphore-usb-device.yaml --device ai-semaphore-usb.local`. Opening the port does not reset the board (the hooks keep DTR/RTS off; 40 consecutive opens were tested).
+
+### Test an assembled USB board
+
+Built several? The VS Code task **`AI Helper: test the USB semaphore (Reasoning, User action, Allow, Done, Idle after 1 min)`** (`tools/test-usb-semaphore.ps1`) runs one flashed ESP32-C3 through the statuses the agents use, so you see and hear what each does:
+
+| Step | Command sent | Stays |
+|---|---|---|
+| Reasoning | `reasoning` | 5 s |
+| User action | `need_user_action` | 5 s |
+| Allow permission | `allow_action` | 5 s |
+| Done | `done` | 60 s |
+| Idle | `idle` | 45 s more, see below |
+
+Plug in **one** board with a data cable, close the agents that use it and anything that holds its COM port (a serial monitor, `esphome logs --device COMx`), run the task and watch the light and listen to the buzzer (the board's own blue LED also blinks on every command). For each status the script sends the command, checks that the board acknowledges it and asks it what it now shows (`get`), then prints `PASS` or lists what failed: exit 0 = every check passed, 1 = the board answered but a check failed, 2 = no board found, port busy or no answer. What the script cannot see is the light and the buzzer; that is yours to judge (wrong colour or LED order: [the settings above](#usb-semaphore-esp32-c3)).
+
+**Wait before unplugging.** The board keeps its status in flash (the AI Status is restored at boot) but writes changes only every 30 s (`flash_write_interval` in `ai-helper-common.yaml`), so a board unplugged right after the test could come back showing Done. Once Idle is acknowledged the script therefore waits **45 seconds** (`-FlashSeconds`, `0` skips it) with the board still powered, counts down, and says when it can be unplugged. The wait is skipped if Idle was not acknowledged. The script cannot read the flash: the wait is what makes it safe, so do not close the window or unplug before the message.
+
+**It is isolated.** It talks to the board's serial port and to nothing else: it does not run the agent hooks, does not read or write their settings, state or log, does not use `AI_HELPER_TRANSPORT` or any other `AI_HELPER_*` variable, and sends nothing over WiFi or MQTT, so it also works on a PC that has no hooks installed. `AI_HELPER_USB_SERIAL` is ignored for the run (it would pin the test to one board): with several boards plugged in, the first one found is tested, or give the board's USB serial number (its MAC) with `-Serial 34:CD:B0:D1:2E:5C`. `-StepSeconds` (default 5), `-DoneSeconds` (default 60) and `-FlashSeconds` (default 45) change the waits. The board is **always put back on Idle** at the end, also after a failed step or Ctrl+C. One thing it does leave behind: the hooks remember the last status *they* sent, so if an agent was running meanwhile its next repeat of that status may be skipped as unchanged until the status changes, or [`set-idle`](#usb-semaphore-esp32-c3) puts both back in step.
+
+[`tools/unix-test/usb-sequence-test.ps1`](tools/unix-test/usb-sequence-test.ps1) checks the script itself against a stand-in board (no hardware: a board that answers wrong, not at all, busy, or an error half-way, and that Idle is still sent), on Windows PowerShell 5.1 and PowerShell 7.
 
 ### macOS and Linux
 
@@ -152,18 +206,50 @@ on Linux (or from a clone, `tools/install-mqtt.ps1`); `diagnose-mqtt` finds wher
 ### Install on another computer (zips)
 
 The VS Code task **`AI Helper: build install zips (win, mac, linux)`** (`tools/make-installer-zips.ps1`) writes three packages to `ai-helper/dist/`.
-Each has both roles (`install-usb`: the board is plugged into that computer; `install-mqtt`: the board is elsewhere), `diagnose-mqtt`, `set-idle`, the Claude Code / Copilot / Codex hooks
+Each has all three roles (`install-usb`: the board is plugged into that computer; `install-webhook`: the board is on the same network, WiFi; `install-mqtt`: the board is elsewhere), `diagnose-mqtt`, `set-idle`, `uninstall`, the Claude Code / Copilot / Codex hooks
 and a `README.txt` for that OS. No git, VS Code or ESPHome is needed there.
 
 | Zip | Needs | Start with |
 |---|---|---|
-| `ai-helper-win.zip` | Windows PowerShell 5.1 (every Windows 10/11) | double-click `install-usb.bat` / `install-mqtt.bat` |
-| `ai-helper-mac.zip` | PowerShell 7 (`brew install --cask powershell`) | double-click `install-usb.command` / `install-mqtt.command` (or `sh install-usb.command`; macOS may ask you to allow it) |
-| `ai-helper-linux.zip` | PowerShell 7 | `pwsh -NoProfile -File tools/install-usb.ps1` (or `install-mqtt.ps1`) |
+| `ai-helper-win.zip` | Windows PowerShell 5.1 (every Windows 10/11) | double-click `install-usb.bat` / `install-webhook.bat` / `install-mqtt.bat` |
+| `ai-helper-mac.zip` | PowerShell 7 (`brew install --cask powershell`) | double-click `install-usb.command` / `install-webhook.command` / `install-mqtt.command` (or `sh install-usb.command`; macOS may ask you to allow it) |
+| `ai-helper-linux.zip` | PowerShell 7 | `pwsh -NoProfile -File tools/install-usb.ps1` (or `install-webhook.ps1`, `install-mqtt.ps1`) |
+
+Which one: the board is plugged into **this** computer → `install-usb`; the board is on the **same network** (the WiFi semaphore, or the C3 reached through its WiFi) → `install-webhook`; the board is **elsewhere** (this computer is an AWS WorkSpace or a remote dev box) → `install-mqtt`.
 
 The mac/linux zips carry Unix permissions (the scripts are executable and start with a `pwsh` shebang). Hooks you already have are kept; see [Claude Code](#claude-code).
 
-**Download without building.** The GitHub workflow [`ai-helper-installers.yml`](../.github/workflows/ai-helper-installers.yml) runs after a merge to `master` that changes `ai-helper/tools/**` or `ai-helper/mqtt/README.md`: it checks the hook definitions, builds the three zips, installs the mac and linux zips in a Linux container and runs their hooks ([below](#testing-the-macos-and-linux-install-without-a-mac)), and only then publishes the zips and `SHA256SUMS.txt` as the assets of **one rolling release**, tag `ai-helper-latest`, which each build replaces in place. The newest zip of a platform is always at `https://github.com/YBalan/esphome/releases/latest/download/ai-helper-mac.zip` (`-win`, `-linux`). *Actions > AI Helper installers > Run workflow* builds and checks a branch without publishing (publishing only happens from `master`); every run also keeps the zips as a workflow artifact for 30 days.
+**Download without building.** The GitHub workflow [`ai-helper-installers.yml`](../.github/workflows/ai-helper-installers.yml) runs after a merge to `master` that changes `ai-helper/tools/**` or `ai-helper/mqtt/README.md`: it checks the hook definitions, builds the three zips, installs the mac and linux zips in a Linux container, runs their hooks and the uninstall ([below](#testing-the-macos-and-linux-install-without-a-mac)), and only then publishes the zips and `SHA256SUMS.txt` as the assets of **one rolling release**, tag `ai-helper-latest`, which each build replaces in place. The newest zip of a platform is always at `https://github.com/YBalan/esphome/releases/download/ai-helper-latest/ai-helper-mac.zip` (`-win`, `-linux`): the link names the fixed tag, so it stays the same however many times the zips are replaced. *Actions > AI Helper installers > Run workflow* builds and checks a branch without publishing (publishing only happens from `master`); every run also keeps the zips as a workflow artifact for 30 days.
+
+### Printable QR codes
+
+[`qr/ai-helper-qr-sheet.pdf`](qr/ai-helper-qr-sheet.pdf) is one A4 page with four cards to print and cut out (or leave together): **Start here: README** (this guide, at the section above) and the **Windows**, **macOS** and **Linux** zip. Each card has the code, what the package needs and the link in plain text, so a phone camera is enough to fetch an installer to a computer that has no clone of this repository. The same page as [`.html`](qr/ai-helper-qr-sheet.html) (print it from any browser, A4) and each code alone as an SVG (`qr/qr-readme.svg`, `qr-windows.svg`, `qr-macos.svg`, `qr-linux.svg`, for a label or a slide) are in the same folder.
+
+The codes encode the links from [Download without building](#install-on-another-computer-zips): the fixed tag `ai-helper-latest` and the file name, not a build, so **a printed sheet keeps working after every merge** (each merge only replaces the zips under that tag). They change only if the repository, the release tag or the README section name changes.
+
+Regenerate them then with the VS Code task **`AI Helper: regenerate QR codes (README + win/mac/linux zips)`** (`tools/make-qr-sheet.ps1`) and commit `qr/`. The owner/repository comes from the git remote `origin`, the tag from `RELEASE_TAG` in the workflow; `-Repo owner/name`, `-Tag` and `-Branch` override them. The encoder (`tools/qr-code.ps1`: byte mode, error correction M, the QR standard's mask choice) is part of the repository, so no module and no website is needed and the files are the same on Windows PowerShell 5.1 and PowerShell 7; files that did not change are not rewritten. The PDF is printed by a Chromium browser that is already installed (Edge, Chrome or Chromium, headless); without one the script says so and the `.html` is the sheet (`-NoPdf` skips the PDF on purpose, `-Pdf` forces it). The task **`AI Helper: check QR codes are up to date (no changes)`** (`make-qr-sheet.ps1 -Check`) lists the files that no longer match the settings and exits 1; it is not part of the workflow, so a fork with another `origin` is not failed by it.
+
+### Uninstall
+
+`uninstall` (`uninstall.bat` on Windows, `uninstall.command` on a Mac, `pwsh -NoProfile -File tools/uninstall.ps1` on Linux or from a clone; VS Code task **`AI Helper: uninstall hooks (asks first)`**) takes the hooks out of this computer again, and **removes only what the installers added**: a hook counts as ours when its command runs `ai-helper-status-sync.ps1` or `ai-helper-usage-sync.ps1`. Every other hook (on the same event, in the same group, in the same file), every other event and every other setting stays. It lists what it will do and asks `[y/N]` before it changes anything.
+
+| Command | What it does |
+|---|---|
+| `uninstall` | every agent: Claude Code (Devin reads the same hooks), Copilot, Codex |
+| `uninstall claude` | one agent (`claude`, `copilot`, `codex`, or a list such as `claude,copilot`) |
+| `uninstall -Check` | only lists what would be removed and changes nothing; exit 3 = there is something, 0 = nothing of the AI Helper is installed (VS Code task **`AI Helper: uninstall hooks - list only (no changes)`**) |
+| `uninstall -Yes` | does not ask (needed when there is no console to ask on) |
+| `uninstall -KeepSettings` | removes the hooks but keeps the transport, the MQTT settings and the semaphore's address, e.g. to install again without retyping them |
+
+Per agent it removes the copied scripts (`hooks/ai-helper/…`) and our hooks from `~/.claude/settings.json`, `~/.copilot/hooks/ai-helper.json` or `~/.codex/hooks.json`; a group, an event or a file that was emptied by this goes too (`settings.json` is deleted only when nothing else was in it; another `*.json` in `~/.copilot/hooks/`, the folder of a script of yours next to ours and Codex' `config.toml` are never touched). What it changes is first copied to `<agent folder>/backups/ai-helper-uninstall-<time>/`, so it can be put back by hand. Then the settings the agents share, **only when no other agent of ours is still installed** (uninstalling just `claude` while Copilot keeps its hooks leaves them, because those hooks use them):
+
+- the transport setting, only when it is what the installers set (`usb` or `mqtt`; `http` or `both` when `install-webhook` wrote `~/.ai-helper/webhook`): the user variable `AI_HELPER_TRANSPORT` on Windows and `~/.ai-helper/transport`; a value you chose yourself (`http` or `both` without that file, `auto`) stays;
+- `~/.ai-helper/webhook` (the WiFi semaphore's address, from `install-webhook`; with it, a transport `http` or `both` counts as set by the installers),
+- `~/.ai-helper/mqtt.json` (broker address, user name and password; not backed up because of the password), the hook log and caches (`%TEMP%\ai-helper-status-hooks` on Windows, `~/.ai-helper/state` elsewhere), and `~/.ai-helper` itself when it is empty afterwards.
+
+Never touched: `AI_HELPER_USB_SERIAL` / `AI_HELPER_MQTT_CONFIG` / `AI_HELPER_WEBHOOK_HOST` (yours), the unzipped package, the agents' own settings. If a settings file cannot be read (invalid JSON) it stops **before** changing anything (exit 1), and each file is written, read back and compared; on a difference the backup is put back. Safe to run again. Restart your agents afterwards: hooks are read when a session starts. (`install-mqtt uninstall` only switches the transport back and removes the MQTT settings; the hooks stay.)
+
+Tested in sandbox home folders (nothing outside them is touched, and the test checks that your real files were not): VS Code task **`AI Helper: test uninstall in a sandbox (real files untouched)`** (`tools/unix-test/uninstall-test.ps1 -Tools <tools folder>`, on Windows PowerShell 5.1, PowerShell 7 and, as step 5 of the Docker test below, on Linux): foreign hooks in all three agents (also inside our group and our file) survive, `-Check` and a run without console change nothing, backups, a second run, one agent only, an unreadable `settings.json`, `-KeepSettings`.
 
 ### Testing the macOS and Linux install without a Mac
 
@@ -173,14 +259,16 @@ VS Code task **`AI Helper: test Unix install + hooks in Docker (macOS zip)`** (a
 daemon in Linux-container mode: Docker Desktop, with the VS Code [Docker extension](https://marketplace.visualstudio.com/items?itemName=ms-azuretools.vscode-docker)
 (recommended in `.vscode/extensions.json`) the image `ai-helper-unix-test` and the container appear in its panels; `-Keep` leaves the
 container there for its log. It builds the zip, copies it into a PowerShell 7 / Ubuntu container (`docker cp`, nothing is bind-mounted, so a
-Dev Container or a remote daemon works too) and runs four steps, each with `ok` / `FAIL` lines; exit 0 = all passed, 1 = a check failed, 2 = Docker is not usable:
+Dev Container or a remote daemon works too) and runs six steps, each with `ok` / `FAIL` lines; exit 0 = all passed, 1 = a check failed, 2 = Docker is not usable:
 
 1. the install as a normal user: unzip keeps the permissions, `sh install-usb.command` (Linux: `pwsh -File tools/install-usb.ps1`) exits 0, `~/.ai-helper` is mode 700, every installed hook command starts `pwsh` by an absolute path, `install.ps1 -Check` finds the installed copies in sync, then **every installed hook command is run with an empty environment** (`env -i`, `PATH=/usr/bin:/bin`, the payload on stdin): exit 0, nothing on stdout, a line in `~/.ai-helper/state/.../hook.log`;
 2. macOS port discovery: the real `ConvertFrom-AiHelperIoreg` against `ioreg` trees (other serial devices, two boards, a board picked by its serial number);
 3. the hook command through `/bin/sh` with a `pwsh` path that has a space and an apostrophe: PowerShell gets `-NoProfile`, `-Command` and one argument;
-4. the USB transport (`ai-helper-usb.ps1`) against a fake semaphore on a pseudo-terminal, with the macOS branch forced on: `ping`, the status lines, 40 sends in a row, `AI_HELPER_USB_SERIAL`, a vanished port.
+4. the USB transport (`ai-helper-usb.ps1`) against a fake semaphore on a pseudo-terminal, with the macOS branch forced on: `ping`, the status lines, 40 sends in a row, `AI_HELPER_USB_SERIAL`, the board's replies and `get` coming back to the caller (what [the board test](#test-an-assembled-usb-board) reads), a vanished port;
+5. the uninstall ([above](#uninstall)) in sandbox homes as that user: only our hooks go, hooks of other tools stay (also in the same files), and the files of the install in step 1 are not touched; step 1 also runs the package's own `uninstall` launcher with `-Check` (exit 3, nothing changed);
+6. `install-webhook` ([above](#webhook-setup-for-claude-code-and-copilot)) against a **fake WiFi semaphore**, a small HTTP server on `127.0.0.1` that records what it is sent, in sandbox homes: it asks the semaphore first (`GET /button/webhook_idle`) and blinks it (Reasoning, Idle), writes `~/.ai-helper/webhook` and the transport, the installed status hook then POSTs to that address, the order in which the hooks find the address (default, file, environment, junk ignored), a wrong address / a web server that is not the semaphore / nothing there change nothing, no console and no `-Address` stops, and `uninstall` removes what it wrote. Also a VS Code task, **`AI Helper: test install-webhook in a sandbox (real files untouched)`**, on Windows PowerShell 5.1 and 7 too.
 
-The files are in [`tools/unix-test/`](tools/unix-test/) (`Dockerfile`, `run-all.ps1`, `as-user.ps1`, `ioreg-test.ps1`, `quoting-test.ps1`, `board-harness.ps1`, `fake-board.ps1`, `fixtures/ioreg-board.txt`); change the tests there and run the task again.
+The files are in [`tools/unix-test/`](tools/unix-test/) (`Dockerfile`, `run-all.ps1`, `as-user.ps1`, `ioreg-test.ps1`, `quoting-test.ps1`, `board-harness.ps1`, `fake-board.ps1`, `uninstall-test.ps1`, `webhook-test.ps1`, `fixtures/ioreg-board.txt`); change the tests there and run the task again. (`usb-sequence-test.ps1` in the same folder is not part of it: it tests [the board test script](#test-an-assembled-usb-board) and is run by hand.)
 It is not a replacement for a Mac: it cannot show how a real macOS lists the board or whether the real ESP32-C3 resets when the port is opened and closed (check it once, see [`tools/claude-hooks/README.md`](tools/claude-hooks/README.md#ai-helper-hooks)).
 
 ## Mouse mover module
@@ -202,9 +290,19 @@ The semaphore exposes one HTTP endpoint per status via ESPHome's built-in web se
 POST http://<device-ip>/button/webhook_<status>/press
 ```
 
-Replace `<device-ip>` with the semaphore's IP (find it in your router/DHCP leases, or use the ESPHome dashboard). This repo's example scripts point at `172.16.1.15`.
+Replace `<device-ip>` with the semaphore's IP (find it in your router/DHCP leases, open `http://ai-semaphore.local/`, or use the ESPHome dashboard).
 
-**The same hooks serve the WiFi semaphore and the [USB one](#usb-semaphore-esp32-c3); there is no separate WiFi install.** The installers below do not choose a device, `AI_HELPER_TRANSPORT` does, on every hook run. When it is unset (`auto`), a PC with no USB board sends everything to this webhook, while a working USB board takes the status instead; `http` means WiFi only and `both` updates both. Do not use `install-usb` ([`tools/install-usb.ps1`](tools/install-usb.ps1)) for a WiFi semaphore: it sets `usb`, so nothing is sent over HTTP. If you already ran it, run `setx AI_HELPER_TRANSPORT http` (or `both`) and restart the agent sessions, and VS Code if you start them from it.
+**Install it with `install-webhook`.** On the computer whose agents should drive the WiFi semaphore, run `install-webhook` from the [zip](#install-on-another-computer-zips) of its OS (`install-webhook.bat` on Windows, `install-webhook.command` on a Mac, `pwsh -NoProfile -File tools/install-webhook.ps1` on Linux or from a clone; VS Code task **`AI Helper: install WiFi webhook hooks (semaphore on the network)`**). It
+
+1. asks for the semaphore's address (an IP, or a name such as `ai-semaphore.local`; `:port` if it is not 80; or `-Address 192.168.1.50` to skip the question) and **looks for the semaphore first** (`GET /button/webhook_idle` must answer): a wrong address, or a web server that is not the semaphore, stops it before anything is changed (`-NoTest` installs anyway);
+2. installs the hooks of the chosen agents (Claude Code and Copilot by default, `claude`, `copilot` or `codex` after it for a choice; Devin reads the Claude hooks);
+3. stores the address in `~/.ai-helper/webhook` (first line), which every hook run reads, so it also applies to agent sessions that are already open;
+4. selects the `http` transport (`AI_HELPER_TRANSPORT=http` for your user on Windows, `~/.ai-helper/transport` elsewhere), or `both` with `-Transport both` when a USB semaphore sits on the same desk;
+5. shows **Reasoning for 2 seconds, then Idle** on the semaphore, so you can see that the chain works.
+
+`uninstall` removes the address and the transport setting it wrote (and only those: a transport you set yourself, without that address file, stays). **Where the hooks look for the address**, first match wins: the environment variable `AI_HELPER_WEBHOOK_HOST`, on Windows the stored user variable of the same name, the first line of `~/.ai-helper/webhook`, else `172.16.1.15` (what these scripts always used, so an existing setup keeps working). A value that is not a plain `host[:port]` (a path, `user@`, a query, a port above 65535) is ignored, because it ends up in a URL. The usage gauge ([below](#remaining-usage-gauge)) uses the same address; `ai-helper-usage-sync.ps1 -DeviceIp <address>` still overrides it.
+
+**The same hooks serve the WiFi semaphore and the [USB one](#usb-semaphore-esp32-c3); `AI_HELPER_TRANSPORT` chooses the device on every hook run.** When it is unset (`auto`), a PC with no USB board sends everything to this webhook, while a working USB board takes the status instead; `http` means WiFi only and `both` updates both. Do not use `install-usb` ([`tools/install-usb.ps1`](tools/install-usb.ps1)) for a WiFi semaphore: it sets `usb`, so nothing is sent over HTTP; use `install-webhook`, or run `setx AI_HELPER_TRANSPORT http` (or `both`) and restart the agent sessions, and VS Code if you start them from it.
 
 ### Available webhook statuses
 
@@ -301,7 +399,7 @@ curl.exe -s -o NUL -X POST -d "" "http://172.16.1.15/button/webhook_idle/press"
 
 The user-level `ai-helper-usage-sync.ps1` reports the **Claude** plan, so it deliberately does nothing in a Copilot session (it exits unless `CLAUDE_PROJECT_DIR`/`CLAUDECODE` is set, or `-Override` is given). Nothing sets the gauge for Copilot automatically.
 
-To point the integration at your own device, replace `172.16.1.15` in `ai-helper-status-sync.ps1` and `ai-helper-usage-sync.ps1` (in `tools/claude-hooks/`), then run the installers (`tools\claude-hooks\install.ps1`, `tools\copilot-hooks\install.ps1` and, if you use Codex, `tools\codex-hooks\install.ps1`).
+To point the integration at your own device, run `install-webhook` ([above](#webhook-setup-for-claude-code-and-copilot)), or put the address in `~/.ai-helper/webhook` (or in `AI_HELPER_WEBHOOK_HOST`) by hand; the scripts no longer have an address of your device in them, so there is nothing to edit and re-install.
 
 ### OpenAI Codex
 
@@ -348,14 +446,9 @@ esphome config ai-helper-device.yaml
 
 ## Required secrets
 
-`secrets.yaml` in this folder (not committed):
+**WiFi needs none:** the network is entered on the device's own setup page, see [Connect to WiFi](#connect-to-wifi), and the USB-only, WiFi-webhook, combined and mouse-mover builds need no `secrets.yaml` at all.
 
-```yaml
-wifi_ssid: "Your_SSID"
-wifi_password: "Your_WiFi_Password"
-```
-
-The remote semaphore build (`semaphore-mqtt-device.yaml`) reads the MQTT broker settings and an `ota_password` instead: see [`secrets.example.yaml`](secrets.example.yaml); `tools/flash-mqtt.ps1` writes them.
+Only the remote semaphore build (`semaphore-mqtt-device.yaml`) reads a `secrets.yaml` in this folder (not committed): the MQTT broker settings and an `ota_password`. See [`secrets.example.yaml`](secrets.example.yaml); `tools/flash-mqtt.ps1` writes them.
 
 ---
 
