@@ -1,0 +1,112 @@
+# After a merge to master that changes what goes into the AI Helper install zips (ai-helper/tools, ai-helper/mqtt/README.md):
+# build ai-helper-win.zip, ai-helper-mac.zip and ai-helper-linux.zip, check them, and publish them as the assets of ONE rolling
+# GitHub release, tag "ai-helper-latest", which each build replaces:
+#   https://github.com/<owner>/<repo>/releases/latest/download/ai-helper-mac.zip   (always the newest build)
+# What the zips are: ai-helper/README.md, "Install on another computer (zips)". Locally: VS Code task "AI Helper: build install zips".
+name: AI Helper installers
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'ai-helper/tools/**'
+      - 'ai-helper/mqtt/README.md'
+      - '.github/workflows/ai-helper-installers.yml'
+  workflow_dispatch:        # "Run workflow" in the Actions tab: builds and checks from the chosen branch, publishes only from master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-helper-installers
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ai-helper-latest
+
+jobs:
+  build:
+    name: Build and check the zips
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Hook definitions are consistent (ASCII, parse, same modes for the same events)
+        run: pwsh -NoProfile -File ai-helper/tools/check-hooks.ps1
+
+      - name: Build the zips
+        run: pwsh -NoProfile -File ai-helper/tools/make-installer-zips.ps1 -OutDir "$GITHUB_WORKSPACE/dist"
+
+      # tools/test-unix-hooks.ps1: install the zip as a normal user in a PowerShell 7 / Ubuntu container, run every installed hook
+      # command with an empty environment, drive the USB transport against a fake semaphore. The zips tested are the ones published.
+      - name: Test the macOS zip in Docker
+        run: pwsh -NoProfile -File ai-helper/tools/test-unix-hooks.ps1 -Platform mac -Zip "$GITHUB_WORKSPACE/dist/ai-helper-mac.zip"
+
+      - name: Test the Linux zip in Docker
+        run: pwsh -NoProfile -File ai-helper/tools/test-unix-hooks.ps1 -Platform linux -Zip "$GITHUB_WORKSPACE/dist/ai-helper-linux.zip"
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum ai-helper-*.zip | tee SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-helper-installers
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish the release assets
+    needs: build
+    # a manual run from another branch only builds and checks; the release always comes from master
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ai-helper-installers
+          path: dist
+
+      - name: Release notes
+        run: |
+          built=$(date -u +'%Y-%m-%d %H:%M UTC')
+          short=${GITHUB_SHA:0:7}
+          cat > notes.md <<'EOF'
+          Installers for the AI Helper hooks: the semaphore shows what your coding agent (Claude Code, GitHub Copilot, OpenAI Codex, Devin) is doing.
+          Built from commit @SHORT@ on @BUILT@ after a merge to `master`. The next build replaces this release, so the links below always give the newest zips.
+
+          | File | For | Start with |
+          |---|---|---|
+          | `ai-helper-win.zip` | Windows 10/11 (Windows PowerShell 5.1, nothing to install) | `install-usb.bat` (the semaphore is plugged into this PC) or `install-mqtt.bat` (it is elsewhere) |
+          | `ai-helper-mac.zip` | macOS, PowerShell 7 (`brew install --cask powershell`) | `install-usb.command` or `install-mqtt.command` |
+          | `ai-helper-linux.zip` | Linux, PowerShell 7 | `pwsh -NoProfile -File tools/install-usb.ps1` (or `install-mqtt.ps1`) |
+
+          Unzip, keep the folders together and follow the `README.txt` inside. No git, VS Code or ESPHome is needed on that computer.
+          `SHA256SUMS.txt` has the checksums.
+
+          Before publishing, the workflow checked that the hook definitions of all agents agree, and installed the macOS and Linux zips in a Linux container as a normal user, ran every installed hook command, and drove the USB transport against a fake semaphore. Not run on a real Mac yet.
+          EOF
+          sed -i -e "s|@SHORT@|$short|" -e "s|@BUILT@|$built|" notes.md
+          cat notes.md
+
+      # One release that keeps its tag name: move the tag to this commit and replace the assets in place (no moment without a
+      # release, the download counts stay). The first run creates it.
+      - name: Create or update the release
+        run: |
+          title="AI Helper installers (latest build)"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$RELEASE_TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release upload "$RELEASE_TAG" dist/ai-helper-*.zip dist/SHA256SUMS.txt --clobber
+            gh release edit "$RELEASE_TAG" --title "$title" --notes-file notes.md --latest
+          else
+            gh release create "$RELEASE_TAG" dist/ai-helper-*.zip dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "$title" --notes-file notes.md --latest
+          fi
+          gh release view "$RELEASE_TAG" --json url,assets --jq '.url, (.assets[] | "  " + .name + "  " + (.size | tostring) + " bytes")'

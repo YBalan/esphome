@@ -163,6 +163,8 @@ and a `README.txt` for that OS. No git, VS Code or ESPHome is needed there.
 
 The mac/linux zips carry Unix permissions (the scripts are executable and start with a `pwsh` shebang). Hooks you already have are kept; see [Claude Code](#claude-code).
 
+**Download without building.** The GitHub workflow [`ai-helper-installers.yml`](../.github/workflows/ai-helper-installers.yml) runs after a merge to `master` that changes `ai-helper/tools/**` or `ai-helper/mqtt/README.md`: it checks the hook definitions, builds the three zips, installs the mac and linux zips in a Linux container and runs their hooks ([below](#testing-the-macos-and-linux-install-without-a-mac)), and only then publishes the zips and `SHA256SUMS.txt` as the assets of **one rolling release**, tag `ai-helper-latest`, which each build replaces in place. The newest zip of a platform is always at `https://github.com/YBalan/esphome/releases/latest/download/ai-helper-mac.zip` (`-win`, `-linux`). *Actions > AI Helper installers > Run workflow* builds and checks a branch without publishing (publishing only happens from `master`); every run also keeps the zips as a workflow artifact for 30 days.
+
 ### Testing the macOS and Linux install without a Mac
 
 VS Code task **`AI Helper: test Unix install + hooks in Docker (macOS zip)`** (and `(Linux zip)`), or
