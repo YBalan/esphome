@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 <#
 Takes the AI Helper hooks out of this computer again (for your user): the hooks of the coding agents, the transport setting,
-the MQTT settings, the address of the WiFi semaphore and the hook logs. It removes ONLY what install-usb / install-mqtt /
+the MQTT settings, the address of the WiFi semaphore, the hook logs and the Claude desktop watcher. It removes ONLY what install-usb / install-mqtt /
 install-webhook / the agent installers added; hooks and
 settings of other tools stay, also in the same files.
 
@@ -96,8 +96,32 @@ function Write-Change([string]$text) {
   if ($Check) { Write-Host "would:   $text"; $script:wouldRemove = $true } else { Write-Host "done: $text" }
 }
 
-# ---- 1. the agents --------------------------------------------------------------------------------------------------
 $failed = $false
+
+# ---- 0. the Claude desktop window watcher (install-desktop-watcher): it sends through the Claude hook script, so it goes with it
+$watcher = Join-Path $here 'install-desktop-watcher.ps1'
+if (($Agents -contains 'claude') -and (Test-Path -LiteralPath $watcher)) {
+  Write-Host ''
+  Write-Host '=== Claude desktop watcher'
+  $extra = @('-Uninstall')
+  if ($Check) { $extra += '-Check' }
+  & $psHost @psArgs $watcher @extra
+  if ($Check -and $LASTEXITCODE -eq 3) { $script:wouldRemove = $true }
+  elseif ($LASTEXITCODE -ne 0) { Write-Host 'The desktop watcher could not be removed, see above.'; exit 1 }
+}
+
+$devinWatcher = Join-Path $here 'uninstall-devin-watcher.ps1'
+if (($Agents -contains 'claude') -and (Test-Path -LiteralPath $devinWatcher)) {
+  Write-Host ''
+  Write-Host '=== Devin desktop watcher'
+  $extra = @()
+  if ($Check) { $extra += '-Check' }
+  & $psHost @psArgs $devinWatcher @extra
+  if ($Check -and $LASTEXITCODE -eq 3) { $script:wouldRemove = $true }
+  elseif ($LASTEXITCODE -ne 0) { Write-Host 'The Devin watcher could not be removed, see above.'; exit 1 }
+}
+
+# ---- 1. the agents --------------------------------------------------------------------------------------------------
 foreach ($a in $Agents) {
   Write-Host ''
   Write-Host "=== $a hooks"

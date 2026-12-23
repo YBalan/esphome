@@ -4,6 +4,25 @@ ESP32 firmware that gives coding agents (Claude Code, GitHub Copilot, ...) a phy
 
 Both modules share one ESPHome codebase and can be flashed together on one board or as two independent devices.
 
+## Local mode only (Claude and Devin)
+
+> **The light follows Claude and Devin only when they run in local mode**, on a computer where you installed the hooks. Sessions that run in Anthropic's or Devin's cloud do not run those hooks, even when they can reach files on your computer.
+
+| Where the agent runs | Does the light follow it? |
+|---|---|
+| Claude Code: terminal, VS Code, or the desktop app's **Code** tab with **Local** | Yes, through the hooks |
+| Devin CLI / Desktop, local | Yes, through the same hooks ([Devin](#devin)) |
+| Claude desktop app, Chat and Projects | No hooks. Optionally install the [desktop watcher](#optional-claude-desktop-watcher) |
+| Claude on the web or a phone, Claude Code cloud sessions, Devin cloud sessions | No |
+
+A remote machine that you set up yourself (a dev box, an AWS WorkSpace) counts as local to its agent: install the hooks there with [`install-mqtt`](#mqtt-semaphore-agents-on-another-machine).
+
+### Optional: Claude desktop watcher
+
+For Claude only. **No other installer installs it**; run `install-desktop-watcher` yourself if you want the light to follow Chat and Projects in the Claude desktop app, after installing the hooks. It reads the names of the buttons in the Claude window, not the conversation text. Tried on Windows; not run on a real Mac or with the Linux Claude app. How it works, its limits and how to remove it: [the watcher README](tools/claude-desktop-watcher/README.md).
+
+Local Devin Desktop uses the hooks. There is also an experimental [Devin window watcher](tools/claude-desktop-watcher/README.md#devin-desktop-experimental) (`install-devin-watcher`), not yet run with Devin.
+
 ## Video
 
 [![AI Helper demo video](https://img.youtube.com/vi/Ve-P4YmRdPM/0.jpg)](https://youtu.be/Ve-P4YmRdPM)
@@ -207,7 +226,7 @@ on Linux (or from a clone, `tools/install-mqtt.ps1`); `diagnose-mqtt` finds wher
 ### Install on another computer (zips)
 
 The VS Code task **`AI Helper: build install zips (win, mac, linux)`** (`tools/make-installer-zips.ps1`) writes three packages to `ai-helper/dist/`.
-Each has all three roles (`install-usb`: the board is plugged into that computer; `install-webhook`: the board is on the same network, WiFi; `install-mqtt`: the board is elsewhere), `diagnose-mqtt`, `set-idle`, `uninstall`, the Claude Code / Copilot / Codex hooks
+Each has all three roles (`install-usb`: the board is plugged into that computer; `install-webhook`: the board is on the same network, WiFi; `install-mqtt`: the board is elsewhere), `diagnose-mqtt`, `set-idle`, `uninstall`, `install-desktop-watcher` (optional: the Claude desktop app's Chat and Projects, see [the watcher](tools/claude-desktop-watcher/README.md)), the Claude Code / Copilot / Codex hooks
 and a `README.txt` for that OS. No git, VS Code or ESPHome is needed there.
 
 | Zip | Needs | Start with |
