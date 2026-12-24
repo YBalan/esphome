@@ -91,6 +91,7 @@ jobs:
 
           Unzip, keep the folders together and follow the `README.txt` inside. No git, VS Code or ESPHome is needed on that computer.
           `uninstall` (`uninstall.bat` / `uninstall.command` / `tools/uninstall.ps1`) takes the hooks out again and removes only the AI Helper's: hooks of other tools stay; `-Check` lists first.
+          Optional: `install-desktop-watcher` makes the semaphore follow the Claude desktop app's Chat and Projects (not run on a real Mac or with the Linux Claude app yet).
           `SHA256SUMS.txt` has the checksums.
 
           Before publishing, the workflow checked that the hook definitions of all agents agree, and installed the macOS and Linux zips in a Linux container as a normal user, ran every installed hook command, drove the USB transport against a fake semaphore, ran the uninstall next to hooks of other tools, and ran `install-webhook` against a fake WiFi semaphore. Not run on a real Mac yet.

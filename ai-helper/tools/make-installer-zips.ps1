@@ -37,10 +37,10 @@ if (-not $OutDir) { $OutDir = Join-Path $root 'dist' }
 $built = Get-Date -Format 'yyyy-MM-dd HH:mm'
 
 # ---- what goes in (names are relative to ai-helper/, with forward slashes) ---------------------------------------
-$scripts = 'install-usb', 'install-mqtt', 'install-webhook', 'diagnose-mqtt', 'set-idle', 'uninstall'
+$scripts = 'install-usb', 'install-mqtt', 'install-webhook', 'diagnose-mqtt', 'set-idle', 'uninstall', 'install-desktop-watcher', 'uninstall-desktop-watcher', 'install-devin-watcher', 'uninstall-devin-watcher'
 $items = New-Object System.Collections.Generic.List[object]
 foreach ($s in $scripts) { $items.Add(@{ from = (Join-Path $root "tools/$s.ps1"); name = "tools/$s.ps1"; script = $true }) }
-foreach ($dir in 'claude-hooks', 'copilot-hooks', 'codex-hooks') {
+foreach ($dir in 'claude-hooks', 'copilot-hooks', 'codex-hooks', 'claude-desktop-watcher') {
   $base = Join-Path (Join-Path $root 'tools') $dir
   if (-not (Test-Path $base)) { throw "Missing folder: $base" }
   Get-ChildItem -Path $base -File -Recurse | ForEach-Object {
@@ -58,6 +58,8 @@ $required = @(
   'tools/claude-hooks/ai-helper-usage-sync.ps1', 'tools/claude-hooks/ai-helper-usb.ps1',
   'tools/copilot-hooks/install.ps1', 'tools/copilot-hooks/ai-helper.json',
   'tools/codex-hooks/install.ps1', 'tools/codex-hooks/hooks.template.json',
+  'tools/install-desktop-watcher.ps1', 'tools/uninstall-desktop-watcher.ps1', 'tools/install-devin-watcher.ps1', 'tools/uninstall-devin-watcher.ps1', 'tools/claude-desktop-watcher/ai-helper-desktop-watch.ps1',
+  'tools/claude-desktop-watcher/ai-helper-buttons-mac.swift', 'tools/claude-desktop-watcher/ai-helper-buttons-linux.py',
   'mqtt/README.md')
 foreach ($need in $required) {
   if (-not ($items | Where-Object { $_.name -eq $need })) { throw "Not in the package: $need" }
@@ -65,6 +67,10 @@ foreach ($need in $required) {
 
 # ---- launchers (generated) -----------------------------------------------------------------------------------
 $launcherText = @{
+  'install-devin-watcher' = 'Optional, experimental: a window watcher for Devin Desktop. The hooks already cover local Devin.'
+  'uninstall-devin-watcher' = 'Removes only the Devin Desktop watcher; the hooks stay.'
+  'uninstall-desktop-watcher' = 'Removes only the Claude desktop watcher; the hooks stay.'
+  'install-desktop-watcher' = 'Optional: makes the semaphore follow the Claude desktop app (Chat and Projects). Run it after one of the other installs.'
   'install-usb'   = 'Installs the AI Helper hooks for the USB semaphore plugged into this computer.'
   'install-mqtt'  = 'Installs the AI Helper hooks for a computer WITHOUT the semaphore (they publish to an MQTT broker).'
   'install-webhook' = 'Installs the AI Helper hooks for the WiFi semaphore on your network (they call its HTTP webhook; asks for its address).'
@@ -123,6 +129,11 @@ PowerShell 7 is needed once (the hooks are PowerShell scripts, as on Windows):
 "@
   $tail = @"
 
+LOCAL MODE ONLY: the light follows Claude and Devin only when they run on a computer where the hooks are installed. Cloud
+sessions (web, phone, the desktop app's Chat and Projects) run no hooks. For the Claude desktop app you can optionally run
+install-desktop-watcher; no other installer installs it. For Devin Desktop there is an experimental install-devin-watcher
+(how to set its button names: the comment at the top of tools/claude-desktop-watcher/ai-helper-desktop-watch.ps1).
+
 Turning the light off without Home Assistant or the web page:
   - Done goes back to Idle by itself after 10 minutes (the board's "Done Auto Idle" setting, 0 = never).
   - Starting and closing an agent session sets Idle.
@@ -171,6 +182,9 @@ D. Remove the hooks again
         uninstall.bat claude      only Claude Code (also: copilot, codex); -Yes does not ask; -KeepSettings keeps the broker settings
    Restart your agents afterwards.
 $tail
+Claude desktop app (Chat and Projects run no hooks): after A, B or C double-click install-desktop-watcher.bat.
+   uninstall.bat removes it too; only the watcher: uninstall-desktop-watcher.bat
+
 Needs Windows PowerShell 5.1 (part of Windows 10/11); nothing to install.
 Back to the default transport (USB first, the WiFi webhook when there is no USB board): reg delete HKCU\Environment /v AI_HELPER_TRANSPORT /f
 "@ }
@@ -202,6 +216,11 @@ C. The semaphore is on your WiFi / network (the one with the web page and the we
 D. Remove the hooks again
    Double-click uninstall.command. It lists what it will remove and asks first; hooks of other tools stay.
    Or in Terminal:   sh uninstall.command -Check        (only list)       sh uninstall.command claude       sh uninstall.command -Yes
+
+Claude desktop app (Chat and Projects run no hooks): after A, B or C double-click install-desktop-watcher.command
+(needs the Xcode command line tools: xcode-select --install). Then allow it in System Settings > Privacy & Security >
+Accessibility (the entry macOS asks about: pwsh or ai-helper-buttons-mac).
+uninstall.command removes it too; only the watcher: sh uninstall-desktop-watcher.command
 
 macOS may refuse a downloaded .command ("unidentified developer"): right-click it, choose Open, or use the sh form above.
 Restart your agents afterwards.
@@ -236,6 +255,11 @@ C. The semaphore is on your WiFi / network (the one with the web page and the we
 D. Remove the hooks again (asks first; hooks of other tools stay)
    pwsh -NoProfile -File tools/uninstall.ps1 -Check            only list what would be removed (changes nothing)
    pwsh -NoProfile -File tools/uninstall.ps1                   all agents (or: claude, copilot, codex; -Yes does not ask)
+
+Claude desktop app, beta (Chat and Projects run no hooks): after A, B or C:
+   sudo apt install python3-gi gir1.2-atspi-2.0
+   pwsh -NoProfile -File tools/install-desktop-watcher.ps1                then quit Claude completely and start it again
+   pwsh -NoProfile -File tools/uninstall-desktop-watcher.ps1              (only the watcher; tools/uninstall.ps1 removes it too)
 
 The scripts are executable and start with a pwsh shebang, so ./tools/install-usb.ps1 works too.
 Restart your agents afterwards.
