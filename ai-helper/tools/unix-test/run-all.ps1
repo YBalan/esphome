@@ -7,6 +7,8 @@
 #   5. uninstall-test.ps1 the uninstall: only our hooks go, hooks of other tools stay (sandbox homes, as a normal user)
 #   6. webhook-test.ps1   install-webhook and the address the hooks send to, against a fake semaphore (HTTP on 127.0.0.1)
 #   7. codex-test.ps1     the Codex installer: ours are replaced where they are, detection, -Check, the log tag
+#   8. session-test.ps1   several conversations at once: which status the light gets, hidden Codex threads, late events,
+#                         hooks side by side, a device that is down or silent (stub transport and localhost only)
 # Exit code: 0 = every step passed, 1 = a step failed, 2 = the container was set up wrong (no zip).
 param([ValidateSet('mac', 'linux')][string]$Platform = 'mac')
 $ErrorActionPreference = 'Stop'
@@ -65,6 +67,9 @@ Invoke-Step '6. install-webhook and the hooks against a fake WiFi semaphore (san
 }
 Invoke-Step '7. Codex installer (sandbox folders)' {
   & runuser -u tester -- env HOME=/home/tester USER=tester LOGNAME=tester pwsh -NoProfile -File (Join-Path $here 'codex-test.ps1') -Tools "$pkg/tools"
+}
+Invoke-Step '8. several conversations at once (sandbox folders)' {
+  & runuser -u tester -- env HOME=/home/tester USER=tester LOGNAME=tester pwsh -NoProfile -File (Join-Path $here 'session-test.ps1') -Tools "$pkg/tools"
 }
 
 Write-Host ''

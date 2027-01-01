@@ -63,6 +63,14 @@ try {
   $r = Invoke-Codex @('-Detect')
   Check '-Detect with the folder there: exit 0 and the reason' (($r.Rc -eq 0) -and ($r.Out -match 'exists')) $r.Out
 
+  # Codex ends Interrupt and SessionEnd after 3 seconds: PowerShell 7 for those where Windows has it
+  $hooks = (Read-Hooks).hooks
+  $quick = if ($onWindows -and (Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue)) { '^pwsh\.exe ' } elseif ($onWindows) { '^powershell\.exe ' } else { "^'.*pwsh' " }
+  $normal = if ($onWindows) { '^powershell\.exe ' } else { "^'.*pwsh' " }
+  Check 'Interrupt and SessionEnd start the quickest PowerShell there is, the others the usual one' (
+    ($hooks.Interrupt[0].hooks[0].command -match $quick) -and ($hooks.SessionEnd[0].hooks[0].command -match $quick) -and
+    ($hooks.Stop[0].hooks[0].command -match $normal) -and ($hooks.PostToolUse[0].hooks[0].command -match $normal)) ($hooks.Interrupt[0].hooks[0].command + ' | ' + $hooks.Stop[0].hooks[0].command)
+
   Write-Host '=== ours stay where they are'
   $stop = (Read-Hooks).hooks.Stop[0].hooks[0].command
   $j = Read-Hooks; $j.hooks.Stop = @($j.hooks.Stop) + [pscustomobject]@{ hooks = @(New-Foreign 'after') }; Save-Hooks $j

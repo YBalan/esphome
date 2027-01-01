@@ -14,7 +14,9 @@ What it does:
   2. merges hooks.template.json into <CodexDir>\hooks.json. The {{SCRIPT}} placeholder becomes the absolute path of the
      installed status script (forward slashes, so the command works whichever shell Codex uses on Windows), and
      {{POWERSHELL}} the command that runs it on this OS (Windows: powershell.exe, as the other agents; macOS/Linux: the
-     absolute path of pwsh, quoted for the shell: an agent started from Finder / the Dock has no Homebrew in its PATH). Hooks
+     absolute path of pwsh, quoted for the shell: an agent started from Finder / the Dock has no Homebrew in its PATH).
+     {{QUICKPOWERSHELL}} (Interrupt and SessionEnd, which Codex ends after 3 seconds) is pwsh.exe on a Windows that has
+     PowerShell 7, because it starts in about half the time; otherwise the same as {{POWERSHELL}}. Hooks
      whose command runs ai-helper-status-sync.ps1 or ai-helper-usage-sync.ps1 (from any folder) are replaced; every
      other hook, also one that shares a group with ours, and every other key of hooks.json is kept. A missing
      hooks.json is created. Hooks in config.toml ([hooks] tables) are never touched.
@@ -97,6 +99,13 @@ function ConvertTo-ShellWord([string]$s) { return "'" + $s.Replace("'", "'\''") 
 function ConvertTo-JsonText([string]$s) { return $s.Replace('\', '\\').Replace('"', '\"') }
 
 $powershell = if ($onWindows) { 'powershell.exe -NoProfile -ExecutionPolicy Bypass' } else { (ConvertTo-ShellWord (Get-PwshPath)) + ' -NoProfile' }
+# Codex ends the Interrupt and SessionEnd hooks after 3 seconds, the most it allows, and Windows PowerShell needs about
+# half of that only to start. PowerShell 7, where there is one, is about twice as quick. By name, not by path: the Store
+# version moves on every update.
+$quickPowershell = $powershell
+if ($onWindows -and (Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+  $quickPowershell = 'pwsh.exe -NoProfile -ExecutionPolicy Bypass'
+}
 
 function Backup([string]$path, [string]$relative) {
   if (-not (Test-Path $path)) { return }
@@ -164,9 +173,11 @@ function Show-CodexState {
     $logRoot = if ($onWindows) { $env:TEMP } else { Join-Path $(if ($env:HOME) { $env:HOME } else { [Environment]::GetFolderPath('UserProfile') }) '.ai-helper/state' }
     $log = Join-Path (Join-Path $logRoot 'ai-helper-status-hooks') 'hook.log'
     $last = $null
-    if (Test-Path -LiteralPath $log) { $last = Get-Content -LiteralPath $log | Where-Object { $_ -match ' \[codex\] ' } | Select-Object -Last 1 }
+    foreach ($file in $log, "$log.1") {             # hook.log.1: what the log held before it grew over 100 KB
+      if (-not $last -and (Test-Path -LiteralPath $file)) { $last = Get-Content -LiteralPath $file | Where-Object { $_ -match ' \[codex\] ' } | Select-Object -Last 1 }
+    }
     if ($last) { Write-Host ('last:    ' + ($last -replace ' cwd=.*$', '')) }
-    else { Write-Host "last:    no [codex] line in $log (the log is emptied when it grows over 100 KB)" }
+    else { Write-Host "last:    no [codex] line in $log" }
   } catch {
     Write-Host "Could not read what Codex recorded: $($_.Exception.Message)"
   }
@@ -258,7 +269,7 @@ foreach ($m in $map) {
 
 # ---- 2. hooks.json -------------------------------------------------------------------------------------------
 $statusScript = (Join-Path $scriptDir 'ai-helper-status-sync.ps1') -replace '\\', '/'
-$templateText = (Get-Content -Raw -Encoding UTF8 $templatePath).Replace('{{POWERSHELL}}', (ConvertTo-JsonText $powershell)).Replace('{{SCRIPT}}', $statusScript)
+$templateText = (Get-Content -Raw -Encoding UTF8 $templatePath).Replace('{{POWERSHELL}}', (ConvertTo-JsonText $powershell)).Replace('{{QUICKPOWERSHELL}}', (ConvertTo-JsonText $quickPowershell)).Replace('{{SCRIPT}}', $statusScript)
 $snippet = $templateText | ConvertFrom-Json
 if (-not $snippet.hooks) { throw 'hooks.template.json has no "hooks" block' }
 

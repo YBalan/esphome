@@ -281,7 +281,7 @@ VS Code task **`AI Helper: test Unix install + hooks in Docker (macOS zip)`** (a
 daemon in Linux-container mode: Docker Desktop, with the VS Code [Docker extension](https://marketplace.visualstudio.com/items?itemName=ms-azuretools.vscode-docker)
 (recommended in `.vscode/extensions.json`) the image `ai-helper-unix-test` and the container appear in its panels; `-Keep` leaves the
 container there for its log. It builds the zip, copies it into a PowerShell 7 / Ubuntu container (`docker cp`, nothing is bind-mounted, so a
-Dev Container or a remote daemon works too) and runs seven steps, each with `ok` / `FAIL` lines; exit 0 = all passed, 1 = a check failed, 2 = Docker is not usable:
+Dev Container or a remote daemon works too) and runs eight steps, each with `ok` / `FAIL` lines; exit 0 = all passed, 1 = a check failed, 2 = Docker is not usable:
 
 1. the install as a normal user: unzip keeps the permissions, `sh install-usb.command` (Linux: `pwsh -File tools/install-usb.ps1`) exits 0, `~/.ai-helper` is mode 700, every installed hook command starts `pwsh` by an absolute path, `install.ps1 -Check` finds the installed copies in sync, then **every installed hook command is run with an empty environment** (`env -i`, `PATH=/usr/bin:/bin`, the payload on stdin): exit 0, nothing on stdout, a line in `~/.ai-helper/state/.../hook.log`;
 2. macOS port discovery: the real `ConvertFrom-AiHelperIoreg` against `ioreg` trees (other serial devices, two boards, a board picked by its serial number);
@@ -289,9 +289,10 @@ Dev Container or a remote daemon works too) and runs seven steps, each with `ok`
 4. the USB transport (`ai-helper-usb.ps1`) against a fake semaphore on a pseudo-terminal, with the macOS branch forced on: `ping`, the status lines, 40 sends in a row, `AI_HELPER_USB_SERIAL`, the board's replies and `get` coming back to the caller (what [the board test](#test-an-assembled-usb-board) reads), a vanished port;
 5. the uninstall ([above](#uninstall)) in sandbox homes as that user: only our hooks go, hooks of other tools stay (also in the same files), and the files of the install in step 1 are not touched; step 1 also runs the package's own `uninstall` launcher with `-Check` (exit 3, nothing changed);
 6. `install-webhook` ([above](#webhook-setup-for-claude-code-and-copilot)) against a **fake WiFi semaphore**, a small HTTP server on `127.0.0.1` that records what it is sent, in sandbox homes: it asks the semaphore first (`GET /button/webhook_idle`) and blinks it (Reasoning, Idle), writes `~/.ai-helper/webhook` and the transport, the installed status hook then POSTs to that address, the order in which the hooks find the address (default, file, environment, junk ignored), a wrong address / a web server that is not the semaphore / nothing there change nothing, no console and no `-Address` stops, and `uninstall` removes what it wrote. Also a VS Code task, **`AI Helper: test install-webhook in a sandbox (real files untouched)`**, on Windows PowerShell 5.1 and 7 too;
-7. the Codex installer in a sandbox folder (`codex-test.ps1`): a second install moves no hook (others before, after or in the same group), a doubled hook of ours becomes one, `-Detect`, `-Check` and the `[codex]` log tag with a `CODEX_HOME` of another name. By hand on Windows: `ai-helper\tools\unix-test\codex-test.ps1 -Tools ai-helper\tools`.
+7. the Codex installer in a sandbox folder (`codex-test.ps1`): a second install moves no hook (others before, after or in the same group), a doubled hook of ours becomes one, `-Detect`, `-Check` and the `[codex]` log tag with a `CODEX_HOME` of another name. By hand on Windows: `ai-helper\tools\unix-test\codex-test.ps1 -Tools ai-helper\tools`;
+8. [several conversations at once](#several-conversations-at-once) (`session-test.ps1`, by hand the same way): priorities, late and repeated events, hidden Codex threads, hooks running side by side, a device that is down, slow or silent.
 
-The files are in [`tools/unix-test/`](tools/unix-test/) (`Dockerfile`, `run-all.ps1`, `as-user.ps1`, `ioreg-test.ps1`, `quoting-test.ps1`, `board-harness.ps1`, `fake-board.ps1`, `uninstall-test.ps1`, `webhook-test.ps1`, `codex-test.ps1`, `fixtures/ioreg-board.txt`); change the tests there and run the task again. (`usb-sequence-test.ps1` in the same folder is not part of it: it tests [the board test script](#test-an-assembled-usb-board) and is run by hand.)
+The files are in [`tools/unix-test/`](tools/unix-test/) (`Dockerfile`, `run-all.ps1`, `as-user.ps1`, `ioreg-test.ps1`, `quoting-test.ps1`, `board-harness.ps1`, `fake-board.ps1`, `uninstall-test.ps1`, `webhook-test.ps1`, `codex-test.ps1`, `session-test.ps1`, `fixtures/ioreg-board.txt`); change the tests there and run the task again. (`usb-sequence-test.ps1` in the same folder is not part of it: it tests [the board test script](#test-an-assembled-usb-board) and is run by hand.)
 It is not a replacement for a Mac: it cannot show how a real macOS lists the board or whether the real ESP32-C3 resets when the port is opened and closed (check it once, see [`tools/claude-hooks/README.md`](tools/claude-hooks/README.md#ai-helper-hooks)).
 
 ## Mouse mover module
@@ -343,6 +344,34 @@ These endpoints exist regardless of which agent calls them:
 
 Both agent integrations below just decide *when* to hit which of these endpoints.
 
+### Several conversations at once
+
+There is one light and there can be many conversations: Codex, Claude Code, Copilot and Devin, several of each. The status script ([`ai-helper-status-sync.ps1`](tools/claude-hooks/ai-helper-status-sync.ps1)) keeps one status **per conversation** (its session id, never the folder) and shows the most urgent one:
+
+| Priority | The light shows | When |
+|---|---|---|
+| 1 | `Need User Action` | any conversation asks you a question |
+| 2 | `Allow Action` | else, any conversation waits for an approval |
+| 3 | `Reasoning` | else, any conversation is working |
+| 4 | `Done` | else, any conversation has finished and you have not gone on with it |
+| 5 | `Idle` | nothing of the above |
+
+So when one of two tasks finishes, the light stays on Reasoning until the other one does; opening or closing an unrelated conversation changes nothing; and after you interrupt a turn the light shows whatever the others are doing. A late tool event of a turn that already ended (hooks run side by side) is ignored for 30 seconds. A new completion is sent again even if `Done` was the last thing the light was told, because the board's "Done Auto Idle" timer or its web page may have changed it since.
+
+**Codex's hidden threads.** The Codex desktop app starts short conversations of its own after an answer. They get a prompt, are interrupted and never stop, which used to leave the light on Reasoning. They are not saved to disk, so their hooks carry no `transcript_path`; the script ignores every Codex event without one. That also covers `codex exec --ephemeral`: set the user variable `AI_HELPER_CODEX_EPHEMERAL=show` if you want such runs on the light.
+
+**How long a status counts without news.** Nothing runs a hook when an agent is killed (or when Claude Code is stopped with Esc), so a working or waiting status is dropped after **60 minutes** of silence (`AI_HELPER_SESSION_MINUTES` changes that), `Done` after 4 hours. This is checked when the next hook runs; no timer of its own changes the light. Until then such a leftover hides the `Done` of other conversations: `set-idle` forgets every conversation at once.
+
+**Light stuck on Reasoning?** Look at the end of the log (`%TEMP%\ai-helper-status-hooks\hook.log`, on macOS / Linux `~/.ai-helper/state/ai-helper-status-hooks/`; older lines are in `hook.log.1`):
+
+```
+2027-01-01T11:20:59.123 [codex] mode=classify-stop filter=None status=done result=sent via=http event=Stop session=a12bc3 turn=9f0e11 previous=reasoning device=reasoning sessions=2 ms=480 proc=1150 cwd=...
+```
+
+`status` is what this event reported, `device` what the light shows because of all conversations, `session` / `turn` the last 6 characters of the ids, `sessions` how many conversations are not idle, `ms` the time in the script and `proc` since its process started (what a hook timeout counts). The conversations themselves are in `ai-helper-sessions.txt` next to the log (one line each: agent and session, status, turn, last ended turn, two times, tab separated). No prompt or answer is written to either file.
+
+Limits: Claude Code runs no hook on Esc, so that conversation counts as working (or as waiting for your approval) until its next prompt, its end or the 60 minutes; an agent that sends no session id (an older Copilot or Devin) shares one slot per agent, as before; each agent gets the new behaviour only once its installer has been run again.
+
 ### Remaining-usage gauge
 
 Besides the status semaphore, the device exposes a **`Usage Remaining`** percentage (0-100 %) number entity. Agents push it over the same web-server REST API, addressing the entity by its URL-encoded name:
@@ -387,7 +416,7 @@ In VS Code the same thing is a task: **Terminal → Run Task… → `AI Helper: 
    | `Notification` (matcher: `permission_prompt`) | `allow_action` | `Allow Action` |
    | `Notification` (matcher: `elicitation_dialog`) | `need_user_action` | `Need User Action` |
    | `Stop` | `classify-stop` | inferred from the final assistant message (see below) |
-   | `SessionStart` (matcher `startup\|resume\|clear`) | `idle` | `Idle` (a new, resumed or cleared session starts from Idle) |
+   | `SessionStart` (matcher `startup\|resume\|clear`) | `idle` | this session is `Idle` (the light too, unless [another conversation](#several-conversations-at-once) is working, waiting or done) |
    | `SessionEnd` | `idle` | `Idle` (the session was closed or cleared) |
 
 3. `classify-stop` mode reads the hook JSON payload from stdin, extracts the last assistant message, and pattern-matches it: mentions of asking permission → `Allow Action`, mentions of a manual step needed from the user → `Need User Action`, otherwise → `Done`.

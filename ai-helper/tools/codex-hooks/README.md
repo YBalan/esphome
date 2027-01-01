@@ -9,8 +9,10 @@ there. **Installing does not need the Codex CLI.**
 
 > **Status.** Tried on Windows with the Codex desktop app from the Microsoft Store and the WiFi semaphore: `idle`,
 > `reasoning` and `done` arrived. In that test the hooks were trusted with `/hooks` in the CLI that comes with the app.
-> Not seen yet: an approval (`allow_action`), and whether `Interrupt` and `SessionEnd` run (they log the same `idle` as
-> `SessionStart`). Not tried: reviewing the hooks in the app's settings, macOS, Linux.
+> Seen there too: Codex's own log showed `Interrupt` and `SessionEnd` being cut off at their 3 second limit with Windows
+> PowerShell, and the app running hidden threads after each answer (both handled now, see
+> [Several conversations](#several-conversations), not yet confirmed in the app). Not seen yet: an approval
+> (`allow_action`). Not tried: reviewing the hooks in the app's settings, macOS, Linux.
 
 ## Quick start (desktop app)
 
@@ -88,10 +90,12 @@ Get-Content "$env:TEMP\ai-helper-status-hooks\hook.log" -Tail 20
 | `result=sent via=http` (or `usb`, `mqtt`, `usb+http`) | delivered to the semaphore |
 | `result=unchanged` | the semaphore already got this status, not sent again |
 | `result=device unreachable (...)` | the hook ran; the semaphore did not answer |
+| `result=ignored reason=hidden_codex_thread` | a thread that is not saved to disk (no `transcript_path`) |
+| `result=ignored reason=turn_already_completed` | a tool event that arrived after its turn ended |
 | `error=...` | the script failed; the message says why |
+| `device=...` | what the light shows now, from all conversations (`status=` is only this event's) |
 
-One state file is shared with the other agents, so whichever agent changes the status last wins. To test the semaphore
-**without** Codex use [`set-idle`](../set-idle.ps1) (and for the USB board
+To test the semaphore **without** Codex use [`set-idle`](../set-idle.ps1) (and for the USB board
 [`test-usb-semaphore.ps1`](../test-usb-semaphore.ps1)); that shows the device works, not that Codex runs the hooks.
 
 ## Troubleshooting
@@ -101,6 +105,9 @@ One state file is shared with the other agents, so whichever agent changes the s
 | The light does not react after the install | Quit Codex completely and start it again, trust the hooks, send a message, then run `install.ps1 -Check`. |
 | No `[codex]` line in `hook.log` | Codex has run no hook: not trusted yet, disabled, or not restarted since the install. |
 | `[codex]` lines, but `device unreachable` | The hooks work. Check the semaphore: power, network or COM port, address (`install-webhook` again). |
+| The light stays on Reasoning | Look at `device=` and `sessions=` in the last lines: another conversation (also of another agent) may still count as working, see [Several conversations](#several-conversations). `set-idle` forgets them all. |
+| Codex reports a failed `Interrupt` / `SessionEnd` hook | The 3 second limit. Install PowerShell 7 and run the installer again; `proc=` in the log is how long the hook took. |
+| Every line is `reason=hidden_codex_thread`, also for your own prompts | Your Codex sends no `transcript_path`: set the user variable `AI_HELPER_CODEX_EPHEMERAL=show` and restart Codex. |
 | `-Check`: no trust record | Review the hooks in Codex. |
 | Codex asks to review them again after an update | The hook definition changed; that is how Codex works. |
 | **Settings > Hooks** is missing or does not list them | Use `/hooks` in the CLI, see below. |
@@ -127,6 +134,23 @@ then type `/hooks` inside the CLI. Without `--no-daemon` it answered "This CLI h
 | `Interrupt` (you interrupted a turn) | `idle` | `Idle` (Claude Code has no such event: Ctrl+C there leaves the light on Reasoning) |
 | `SessionEnd` | `idle` | `Idle` |
 
+That is the status of **one conversation**. The light shows the most urgent status of all of them (next section).
+
+## Several conversations
+
+Each conversation (`session_id`) has its own status; the light shows `Need User Action`, else `Allow Action`, else
+`Reasoning`, else `Done`, else `Idle`, whatever conversation or agent it comes from. The rules, the log and the limits are
+in the [main README](../../README.md#several-conversations-at-once).
+
+Codex specifics:
+
+- **Hidden threads are ignored.** After an answer the desktop app starts threads of its own: `SessionStart`,
+  `UserPromptSubmit`, `Interrupt`, no `Stop`. They are not saved to disk, and Codex then sends `transcript_path: null`
+  (checked with Codex 0.180.0-alpha.5.1: saved and resumed threads send the path, `codex exec --ephemeral` sends null).
+  So every Codex event without a transcript is ignored. `AI_HELPER_CODEX_EPHEMERAL=show` counts them again.
+- **`turn_id`** tells a late `PostToolUse` of a finished or interrupted turn from a new request.
+- Codex runs no hook for a question it asks you in the middle of a turn.
+
 Not mapped: a question to the user (Codex lists no event for it) and background shells that outlive a turn (the
 script only knows how to read Claude's and Copilot's).
 
@@ -137,7 +161,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:/Users/<you>/.codex/h
 '/opt/homebrew/bin/pwsh' -NoProfile -File "/Users/<you>/.codex/hooks/ai-helper/ai-helper-status-sync.ps1" -Mode idle                      (macOS / Linux)
 ```
 
-`hooks.template.json` has `{{POWERSHELL}} -File "{{SCRIPT}}" -Mode ...`; the installer fills in the shell of the OS it runs on,
+`Interrupt` and `SessionEnd` start `pwsh.exe` instead when Windows has PowerShell 7 (see the timeouts below); if you
+remove PowerShell 7, run the installer again.
+
+`hooks.template.json` has `{{POWERSHELL}} -File "{{SCRIPT}}" -Mode ...` (`{{QUICKPOWERSHELL}}` for those two); the installer fills in the shell of the OS it runs on,
 the same way the Claude installer does. On macOS / Linux that is the **absolute path** of PowerShell 7 (the one on the PATH,
 else the usual install places, else the pwsh running the installer), quoted for the shell: a desktop app started from Finder
 or the Dock does not get Homebrew's folder in its PATH, so a bare `pwsh` would never start. If you move PowerShell, run the
@@ -148,9 +175,19 @@ PowerShell or bash (the docs do not say which it uses on Windows). The script re
 itself, writes nothing to stdout (stdout of `SessionStart`/`UserPromptSubmit` hooks becomes model context) and always
 exits 0 (exit 2 would block the agent). `commandWindows` is not used.
 
-Timeouts: 10 s, and **3 s for `Interrupt` and `SessionEnd`** (Codex defaults them to 1 s, maximum 3). The script needs
-about 1 to 2.5 s, so on a slow moment the close/interrupt hook can be cut off; the light then stays until the next
-event. `set-idle` and the board's Done timer cover that.
+Timeouts: 10 s, and **3 s for `Interrupt` and `SessionEnd`** (Codex defaults them to 1 s, maximum 3). Measured on one
+Windows 11 PC, outside Codex, an `Interrupt` hook that sends over the network (process start to exit, median of 9 runs,
+measured twice):
+
+| | Time |
+|---|---|
+| Windows PowerShell 5.1, before | 2.8 to 3.1 s (1 to 7 of 9 over 3 s) |
+| Windows PowerShell 5.1, now (the hook loads no PowerShell module) | 2.3 to 2.6 s |
+| PowerShell 7 (`pwsh`), now | 1.3 to 1.5 s |
+
+Inside the Codex app hooks took some 0.7 s longer, so **on Windows without PowerShell 7 these two hooks can still be cut
+off**. The conversation is recorded before anything is sent, and a send that was cut off is not remembered as delivered,
+so the next event of any conversation puts the light right. These two wait at most 1 s for the device.
 
 The `[codex]` tag in `hook.log` comes from where the script is installed (a `.codex` folder, or a folder whose
 `hooks.json` runs it), so a `CODEX_HOME` with another name is tagged too.
