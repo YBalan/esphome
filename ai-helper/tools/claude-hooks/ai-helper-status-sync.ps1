@@ -459,6 +459,42 @@ function Get-CopilotRunningShells([string]$path) {
   return @($running.Values)
 }
 
+# Codex can have a reviewer agent decide the approvals ("auto_review"). Its PermissionRequest hook runs all the same,
+# though nobody is asked, and the payload does not say which of the two it is. The transcript does: every turn writes
+# its settings there. The last one counts. A transcript grows to many megabytes, so it is read backwards from its end.
+function Test-CodexAutoReview([string]$path) {
+  if (-not $path) { return $false }
+  try {
+    $stream = [IO.FileStream]::new($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+      $encoding = [Text.Encoding]::GetEncoding(28591)   # one byte = one character, so a block may end anywhere
+      $key = '"approvals_reviewer":"'                    # inside a message or a tool output the quotes are escaped
+      $block = [byte[]]::new(1MB + 80)                   # 80: a block reaches into the next one, the key may span both
+      $size = $stream.Length
+      for ($end = $size; $end -gt 0; $end -= 1MB) {
+        $start = [Math]::Max([long]0, $end - 1MB)
+        $want = [int][Math]::Min($size - $start, $end - $start + 80)
+        $stream.Position = $start
+        $count = 0
+        while ($count -lt $want) {
+          $read = $stream.Read($block, $count, $want - $count)
+          if ($read -le 0) { break }
+          $count += $read
+        }
+        $text = $encoding.GetString($block, 0, $count)
+        $at = $text.LastIndexOf($key, [StringComparison]::Ordinal)
+        if ($at -ge 0) {
+          $value = $text.Substring($at + $key.Length, [Math]::Min(40, $text.Length - $at - $key.Length))
+          return $value -match '^(auto_review|guardian_subagent)"'
+        }
+      }
+    } finally {
+      $stream.Dispose()
+    }
+  } catch {}
+  return $false       # not known: the light asks for you, as it did before
+}
+
 # Background work that will wake the agent again: its turn has ended, the task has not.
 function Get-AwaitedWork($payload) {
   if ($null -eq $payload) {
@@ -601,6 +637,11 @@ try {
   }
 
   $status = Resolve-Status -mode $Mode -payload $payload
+  if ($agent -eq "codex" -and $status -eq "allow_action" -and
+      (Test-CodexAutoReview (Get-PayloadValue -payload $payload -names @("transcript_path")))) {
+    $status = "reasoning"
+    $ids += " reason=auto_review"
+  }
   # Codex ends these two after 3 seconds: do not wait long for a device that does not answer.
   $script:SendTimeoutMs = if ($agent -eq "codex" -and $eventName -in @("Interrupt", "SessionEnd")) { 1000 } else { 5000 }
 

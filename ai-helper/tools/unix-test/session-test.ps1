@@ -236,6 +236,29 @@ try {
   Send-Claude 'C' 'PostToolUse'
   Expect '... and nothing of it stays behind' 'reasoning'
 
+  Write-Host '=== Codex approvals decided by a reviewer agent'
+  Reset-State
+  $transcript = Join-Path $root 'rollout.jsonl'
+  $turnContext = { param($reviewer) '{"type":"turn_context","payload":{"approval_policy":"on-request","approvals_reviewer":"' + $reviewer + '","turn_id":"x"}}' + "`n" }
+  # a message that only talks about the setting has its quotes escaped, and more than one read block follows
+  $later = '{"type":"response_item","payload":{"output":"\"approvals_reviewer\":\"user\" ' + ('x' * 3MB) + '"}}' + "`n"
+  [IO.File]::WriteAllText($transcript, (& $turnContext 'auto_review') + $later, $utf8NoBom)
+  $with = @{ transcript_path = $transcript }
+  Send-Codex 'A' 'UserPromptSubmit' 'a1' $with
+  Send-Codex 'A' 'PermissionRequest' 'a1' $with
+  Expect 'auto review: nobody is asked, still reasoning' 'reasoning'
+  Check '... and the log says so' ((Get-LogTail 1) -match 'status=reasoning .*reason=auto_review') (Get-LogTail 1)
+  [IO.File]::AppendAllText($transcript, (& $turnContext 'user'))
+  Send-Codex 'A' 'PermissionRequest' 'a2' $with
+  Expect 'the setting of the latest turn counts: you approve, allow_action' 'allow_action'
+  Reset-State
+  # the key lies across the border of two read blocks
+  $head = '{"type":"turn_context","payload":{'
+  $pad = 1MB - '"approvals_reviewer":"auto_review"}}'.Length + 12
+  [IO.File]::WriteAllText($transcript, $head + '"approvals_reviewer":"auto_review"}}' + ('y' * $pad), $utf8NoBom)
+  Send-Codex 'A' 'PermissionRequest' 'a1' $with
+  Expect '... also where the setting spans two read blocks' 'reasoning'
+
   Write-Host '=== several agents'
   Reset-State
   Send-Claude 'C' 'UserPromptSubmit'

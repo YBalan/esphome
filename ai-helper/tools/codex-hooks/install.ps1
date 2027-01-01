@@ -13,10 +13,10 @@ What it does:
      README to <CodexDir>\hooks\ai-helper\
   2. merges hooks.template.json into <CodexDir>\hooks.json. The {{SCRIPT}} placeholder becomes the absolute path of the
      installed status script (forward slashes, so the command works whichever shell Codex uses on Windows), and
-     {{POWERSHELL}} the command that runs it on this OS (Windows: powershell.exe, as the other agents; macOS/Linux: the
-     absolute path of pwsh, quoted for the shell: an agent started from Finder / the Dock has no Homebrew in its PATH).
-     {{QUICKPOWERSHELL}} (Interrupt and SessionEnd, which Codex ends after 3 seconds) is pwsh.exe on a Windows that has
-     PowerShell 7, because it starts in about half the time; otherwise the same as {{POWERSHELL}}. Hooks
+     {{POWERSHELL}} the command that runs it on this OS (Windows: pwsh.exe where PowerShell 7 is installed, because it
+     starts in about half the time and Codex ends Interrupt and SessionEnd after 3 seconds; else powershell.exe.
+     macOS/Linux: the absolute path of pwsh, quoted for the shell: an agent started from Finder / the Dock has no
+     Homebrew in its PATH). Hooks
      whose command runs ai-helper-status-sync.ps1 or ai-helper-usage-sync.ps1 (from any folder) are replaced; every
      other hook, also one that shares a group with ours, and every other key of hooks.json is kept. A missing
      hooks.json is created. Hooks in config.toml ([hooks] tables) are never touched.
@@ -36,8 +36,8 @@ Uninstall (-Uninstall): removes ONLY what the install added: the three files in 
   nothing of ours is installed, exit 3 = there is something to remove. Safe to run again.
 After installing, restart Codex, then review and trust the AI Helper hooks (desktop app: Settings > Hooks; CLI: /hooks).
 Codex does not run a hook it has not been told to trust, and a changed hook has to be trusted again.
-Works on Windows PowerShell 5.1 (what a fresh Windows has, and what the Windows hook commands run) and on PowerShell 7 on
-Windows, macOS and Linux. Keep this file ASCII.
+Works on Windows PowerShell 5.1 (what a fresh Windows has) and on PowerShell 7 on Windows, macOS and Linux, and so do the
+installed scripts. Keep this file ASCII.
 #>
 param(
   [string]$CodexDir = $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) '.codex' }),
@@ -59,7 +59,7 @@ $todo         = New-Object System.Collections.Generic.List[string]
 
 function Read-Text([string]$path) { ([IO.File]::ReadAllText($path)) -replace "`r`n", "`n" }
 
-# The hook command line of this OS. Windows keeps powershell.exe (5.1 is always there); elsewhere PowerShell 7 is pwsh,
+# The hook command line of this OS. Windows: see $powershell below. Elsewhere PowerShell 7 is pwsh,
 # by its ABSOLUTE path: an agent started from Finder / the Dock / a desktop launcher does not get the shell's PATH
 # (Homebrew's /opt/homebrew/bin is not in it), so a bare pwsh would install fine and then no hook would ever start.
 $onWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or [bool]$IsWindows
@@ -98,14 +98,13 @@ function ConvertTo-ShellWord([string]$s) { return "'" + $s.Replace("'", "'\''") 
 # text that goes inside a JSON string
 function ConvertTo-JsonText([string]$s) { return $s.Replace('\', '\\').Replace('"', '\"') }
 
-$powershell = if ($onWindows) { 'powershell.exe -NoProfile -ExecutionPolicy Bypass' } else { (ConvertTo-ShellWord (Get-PwshPath)) + ' -NoProfile' }
-# Codex ends the Interrupt and SessionEnd hooks after 3 seconds, the most it allows, and Windows PowerShell needs about
-# half of that only to start. PowerShell 7, where there is one, is about twice as quick. By name, not by path: the Store
-# version moves on every update.
-$quickPowershell = $powershell
-if ($onWindows -and (Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue)) {
-  $quickPowershell = 'pwsh.exe -NoProfile -ExecutionPolicy Bypass'
-}
+# Windows: PowerShell 7 where there is one, else Windows PowerShell (5.1 is always there). Codex ends the Interrupt and
+# SessionEnd hooks after 3 seconds, the most it allows, and Windows PowerShell needs about half of that only to start;
+# PowerShell 7 is about twice as quick, which the other hooks gain too. By name, not by path: the Store version moves on
+# every update.
+$powershell = if (-not $onWindows) { (ConvertTo-ShellWord (Get-PwshPath)) + ' -NoProfile' }
+  elseif (Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue) { 'pwsh.exe -NoProfile -ExecutionPolicy Bypass' }
+  else { 'powershell.exe -NoProfile -ExecutionPolicy Bypass' }
 
 function Backup([string]$path, [string]$relative) {
   if (-not (Test-Path $path)) { return }
@@ -269,7 +268,7 @@ foreach ($m in $map) {
 
 # ---- 2. hooks.json -------------------------------------------------------------------------------------------
 $statusScript = (Join-Path $scriptDir 'ai-helper-status-sync.ps1') -replace '\\', '/'
-$templateText = (Get-Content -Raw -Encoding UTF8 $templatePath).Replace('{{POWERSHELL}}', (ConvertTo-JsonText $powershell)).Replace('{{QUICKPOWERSHELL}}', (ConvertTo-JsonText $quickPowershell)).Replace('{{SCRIPT}}', $statusScript)
+$templateText = (Get-Content -Raw -Encoding UTF8 $templatePath).Replace('{{POWERSHELL}}', (ConvertTo-JsonText $powershell)).Replace('{{SCRIPT}}', $statusScript)
 $snippet = $templateText | ConvertFrom-Json
 if (-not $snippet.hooks) { throw 'hooks.template.json has no "hooks" block' }
 

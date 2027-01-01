@@ -15,7 +15,7 @@ Agents and where they get their hooks:
 What it checks:
   1. every command runs the status script (or, for Claude, the usage script) with a -Mode / -PayloadFilter the script accepts
   2. the events all agents have (SessionStart, UserPromptSubmit, PostToolUse, Stop, SessionEnd) map to the same mode
-  3. Claude and Codex commands start with {{POWERSHELL}} (no hard-coded shell; Codex Interrupt/SessionEnd: {{QUICKPOWERSHELL}}); every Copilot hook has both the
+  3. Claude and Codex commands start with {{POWERSHELL}} (no hard-coded shell); every Copilot hook has both the
      powershell and the bash command ({{PWSH}}, never a bare pwsh: the PATH of an agent started from Finder / the Dock
      lacks Homebrew), and they agree on mode and filter
   4. events that only some agents have are the ones listed under $knownDifferences below (a new one must be added there on purpose)
@@ -94,8 +94,7 @@ if ($problems.Count -eq $before) { Pass ('the common events map identically: ' +
 # 3. no hard-coded shell, both Copilot commands present
 $before = $problems.Count
 foreach ($h in ($hooks | Where-Object { $_.Agent -in 'claude', 'codex' })) {
-  $shell = if ($h.Agent -eq 'codex' -and $h.Event -in 'Interrupt', 'SessionEnd') { '{{QUICKPOWERSHELL}}' } else { '{{POWERSHELL}}' }
-  if (-not $h.Command.StartsWith($shell)) { Fail "$($h.Agent) $($h.Event): the command must start with $shell (install.ps1 picks powershell.exe or pwsh), found: $($h.Command.Substring(0, [Math]::Min(40, $h.Command.Length)))" }
+  if (-not $h.Command.StartsWith('{{POWERSHELL}}')) { Fail "$($h.Agent) $($h.Event): the command must start with {{POWERSHELL}} (install.ps1 picks powershell.exe or pwsh), found: $($h.Command.Substring(0, [Math]::Min(40, $h.Command.Length)))" }
   if ($h.Command -match 'USERPROFILE|\\Users\\' ) { Fail "$($h.Agent) $($h.Event): the command has a hard-coded Windows home; use {{HOME}} (Claude) or {{SCRIPT}} (Codex)" }
 }
 foreach ($h in ($hooks | Where-Object { $_.Agent -eq 'copilot' })) {
