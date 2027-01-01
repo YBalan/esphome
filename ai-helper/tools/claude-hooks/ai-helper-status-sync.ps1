@@ -15,6 +15,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$script:Clock = [Diagnostics.Stopwatch]::StartNew()
 
 function Read-HookPayload([string]$raw) {
   if ([string]::IsNullOrWhiteSpace($raw)) {
@@ -29,11 +30,34 @@ function Read-HookPayload([string]$raw) {
   }
 
   try {
-    # No -Depth: the hook commands run Windows PowerShell 5.1, where that parameter does not exist.
-    return $raw | ConvertFrom-Json
+    return ConvertFrom-HookJson $raw
   } catch {
     return $null
   }
+}
+
+# Keeping a hook quick: Windows PowerShell 5.1 takes about half a second to load each of the modules behind the everyday
+# cmdlets (Microsoft.PowerShell.Utility: ConvertFrom-Json, Get-Date, Invoke-WebRequest, New-Object;
+# Microsoft.PowerShell.Management: Join-Path, Test-Path, Get-Content), and Codex gives its Interrupt and SessionEnd hooks
+# 3 seconds in all. So what runs on every hook here and in ai-helper-usb.ps1 calls .NET instead.
+function ConvertFrom-HookJson([string]$text) {
+  # PowerShell 7 has no JavaScriptSerializer, and its ConvertFrom-Json is quick.
+  if ($PSVersionTable.PSEdition -eq "Core") { return $text | ConvertFrom-Json }
+  [void][Reflection.Assembly]::LoadWithPartialName("System.Web.Extensions")
+  $parser = [System.Web.Script.Serialization.JavaScriptSerializer]::new()     # what ConvertFrom-Json of 5.1 uses
+  $parser.MaxJsonLength = [int]::MaxValue
+  return ConvertTo-HookObject $parser.DeserializeObject($text)
+}
+
+# dictionaries -> objects with properties, as ConvertFrom-Json returns them
+function ConvertTo-HookObject($value) {
+  if ($value -is [System.Collections.IDictionary]) {
+    $object = [psobject]::new()
+    foreach ($key in $value.Keys) { $object.PSObject.Properties.Add([psnoteproperty]::new($key, (ConvertTo-HookObject $value[$key]))) }
+    return $object
+  }
+  if ($value -is [System.Collections.IList]) { return , @(foreach ($item in $value) { ConvertTo-HookObject $item }) }
+  return $value
 }
 
 # %TEMP% on Windows (private to the user). On macOS/Linux ~/.ai-helper/state with mode 700, not the shared /tmp, where
@@ -53,31 +77,196 @@ function Get-HookTempDir {
   return $dir
 }
 
+function Get-StateDir {
+  $dir = [IO.Path]::Combine((Get-HookTempDir), "ai-helper-status-hooks")
+  if (-not [IO.Directory]::Exists($dir)) { [IO.Directory]::CreateDirectory($dir) | Out-Null }
+  return $dir
+}
+
 function Get-StateFile {
-  # One file for every workspace: there is one device, so its last status is one fact.
-  $stateDir = Join-Path (Get-HookTempDir) "ai-helper-status-hooks"
-  New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
-  return Join-Path $stateDir "ai-helper-status.txt"
+  # What the device was last told: one file for every workspace, there is one device.
+  return [IO.Path]::Combine((Get-StateDir), "ai-helper-status.txt")
+}
+
+# Only a guess, for the log tag and to keep the conversations of different agents apart: Codex runs its own installed
+# copy (<CODEX_HOME>/hooks/ai-helper, whatever CODEX_HOME is called: the hooks.json next to "hooks" names this script),
+# Devin sets DEVIN_PROJECT_DIR and also runs Claude hooks it finds in ~/.claude, Claude Code sets
+# CLAUDE_PROJECT_DIR/CLAUDECODE.
+function Get-AgentName {
+  if ($script:AgentName) { return $script:AgentName }
+  $codex = $PSScriptRoot -match '[\\/]\.codex[\\/]'
+  if (-not $codex) {
+    try {
+      $codexHooks = [IO.Path]::Combine($PSScriptRoot, "..", "..", "hooks.json")   # never throws, however shallow the folder
+      $codex = [IO.File]::Exists($codexHooks) -and [IO.File]::ReadAllText($codexHooks).Contains("ai-helper-status-sync.ps1")
+    } catch {}
+  }
+  $script:AgentName = if ($codex) { "codex" }
+                      elseif ($env:DEVIN_PROJECT_DIR) { "devin" }
+                      elseif ($env:CLAUDE_PROJECT_DIR -or $env:CLAUDECODE) { "claude" }
+                      else { "other" }
+  return $script:AgentName
 }
 
 function Write-HookLog($message) {
   # Small log so a misbehaving hook can be diagnosed from any agent (Claude Code, Copilot, Codex, Devin).
   # The hooks are user-level and run for every workspace, so each line says which one (cwd from the payload).
+  # It never gets prompts or answers: statuses, event names, the ends of the session / turn ids, the folder.
   try {
-    $log = Join-Path (Join-Path (Get-HookTempDir) "ai-helper-status-hooks") "hook.log"
-    New-Item -ItemType Directory -Path (Split-Path -Parent $log) -Force | Out-Null
-    if ((Test-Path $log) -and (Get-Item $log).Length -gt 100KB) { Set-Content -Path $log -Value "" }
-    # Only a guess for the tag: Codex runs its own installed copy (under a .codex folder), Devin sets DEVIN_PROJECT_DIR
-    # and also runs Claude hooks it finds in ~/.claude, Claude Code sets CLAUDE_PROJECT_DIR/CLAUDECODE.
-    $agent = if ($PSScriptRoot -match '[\\/]\.codex[\\/]') { "codex" }
-             elseif ($env:DEVIN_PROJECT_DIR) { "devin" }
-             elseif ($env:CLAUDE_PROJECT_DIR -or $env:CLAUDECODE) { "claude" }
-             else { "other" }
+    $log = [IO.Path]::Combine((Get-StateDir), "hook.log")
+    if ([IO.File]::Exists($log) -and [IO.FileInfo]::new($log).Length -gt 100KB) {
+      try { [IO.File]::Delete("$log.1"); [IO.File]::Move($log, "$log.1") } catch {}   # another hook may be doing the same
+    }
     $where = if ($script:HookCwd) { " cwd=$($script:HookCwd)" } else { "" }
-    Add-Content -Path $log -Value ("{0:s} [{1}] {2}{3}" -f (Get-Date), $agent, $message, $where)
+    $line = ("{0:yyyy-MM-ddTHH:mm:ss.fff} [{1}] {2}{3}" -f [DateTime]::Now, (Get-AgentName), $message, $where) + [Environment]::NewLine
+    # Several hooks run at once: a line is not lost because another one has the file open.
+    for ($i = 0; $i -lt 10; $i++) {
+      try { [IO.File]::AppendAllText($log, $line); break } catch { [Threading.Thread]::Sleep(15) }
+    }
   } catch {
     # Logging is best effort.
   }
+}
+
+# How long this hook took: "ms" inside the script, "proc" since its process started (that is what an agent's hook
+# timeout counts; left out when the script runs inside a long-lived process such as the desktop watcher).
+function Get-Timing {
+  $text = " ms=$($script:Clock.ElapsedMilliseconds)"
+  try {
+    $age = ([DateTime]::Now - [Diagnostics.Process]::GetCurrentProcess().StartTime).TotalMilliseconds
+    if ($age -lt 60000) { $text += " proc=$([int]$age)" }
+  } catch {}
+  return $text
+}
+
+# ---- one status per conversation -----------------------------------------------------------------------------
+# There is one device and any number of conversations: Codex, Claude Code, Copilot and Devin, several at once. Each
+# one's status is kept under its session id (never the folder: two conversations often share one), and the device shows
+# the most urgent. So a conversation that starts or ends never wipes what another one reports.
+$script:Rank = @{ need_user_action = 4; allow_action = 3; reasoning = 2; done = 1; idle = 0 }
+
+# How long a status is believed without a new event of its conversation. Nothing runs a hook when an agent is killed
+# (or when Claude Code is stopped with Esc), and such a leftover must not hide the other conversations for good.
+function Get-StatusMinutes([string]$status) {
+  switch ($status) {
+    "done" { return 240 }
+    "idle" { return 10 }     # kept only so that a late event of the finished turn is recognised
+  }
+  # working, or waiting for the user: long enough for a long command that reports nothing while it runs
+  if ($env:AI_HELPER_SESSION_MINUTES -match '^\d{1,6}$') { return [int]$env:AI_HELPER_SESSION_MINUTES }
+  return 60
+}
+
+# key -> @{ status; turn; ended (last finished turn); endedAt; at }. One tab separated line each; expired ones are left out.
+function Read-Sessions([string]$path) {
+  $table = @{}
+  $now = [DateTime]::UtcNow.Ticks
+  $lines = @()
+  # A table that cannot be read is not an empty one: writing over it would forget every conversation. So try again
+  # (a virus scanner may hold the file), and give the error up to the log after a while.
+  for ($i = 0; [IO.File]::Exists($path); $i++) {
+    try { $lines = [IO.File]::ReadAllLines($path); break }
+    catch { if ($i -ge 20) { throw }; [Threading.Thread]::Sleep(10) }
+  }
+  foreach ($line in $lines) {
+    $f = $line.Split("`t")
+    if ($f.Length -ne 6 -or -not $script:Rank.ContainsKey($f[1])) { continue }
+    $endedAt = [long]0; $at = [long]0
+    if (-not [long]::TryParse($f[4], [ref]$endedAt) -or -not [long]::TryParse($f[5], [ref]$at)) { continue }
+    if (($now - $at) -ge [TimeSpan]::TicksPerMinute * (Get-StatusMinutes $f[1])) { continue }
+    $table[$f[0]] = @{ status = $f[1]; turn = $f[2]; ended = $f[3]; endedAt = $endedAt; at = $at }
+  }
+  return $table
+}
+
+# Written beside the file and then swapped in: a hook killed half way leaves the old table, not a broken one.
+function Write-Sessions([string]$path, $table) {
+  $lines = @(foreach ($key in $table.Keys) { $e = $table[$key]; ($key, $e.status, $e.turn, $e.ended, $e.endedAt, $e.at) -join "`t" })
+  $temp = "$path.$PID.tmp"
+  [IO.File]::WriteAllLines($temp, [string[]]$lines)
+  for ($i = 0; ; $i++) {
+    try {
+      if ([IO.File]::Exists($path)) { [IO.File]::Replace($temp, $path, [NullString]::Value) } else { [IO.File]::Move($temp, $path) }
+      return
+    } catch {
+      if ($i -ge 20) { try { [IO.File]::Delete($temp) } catch {}; throw }
+      [Threading.Thread]::Sleep(10)
+    }
+  }
+}
+
+function Get-ShownStatus($table) {
+  $shown = "idle"
+  foreach ($entry in $table.Values) { if ($script:Rank[$entry.status] -gt $script:Rank[$shown]) { $shown = $entry.status } }
+  return $shown
+}
+
+# Hooks of several conversations run at the same moment: one at a time reads, changes and writes the table. A locked
+# file, not a named mutex: it is freed when a hook is killed, and it works the same on every OS. Nothing slow (no
+# network, no serial port) happens while it is held; if it stays busy the hook goes on without it rather than wait.
+function Open-SessionLock([string]$dir) {
+  $path = [IO.Path]::Combine($dir, "ai-helper-sessions.lock")
+  for ($i = 0; $i -lt 100; $i++) {
+    try { return [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+    catch { [Threading.Thread]::Sleep(15) }
+  }
+  return $null
+}
+
+# Records what this conversation reports and returns what the device has to show:
+# @{ shown = <status>; active = <conversations that are not idle>; note = "" or why the event changed nothing;
+#    fresh = this is a new completion (not a second report of the same one) }
+function Update-Sessions([string]$key, [string]$anonymous, [string]$status, [string]$turn, [bool]$endsTurn, [bool]$clearAll) {
+  $dir = Get-StateDir
+  $path = [IO.Path]::Combine($dir, "ai-helper-sessions.txt")
+  $lock = Open-SessionLock $dir
+  try {
+    $now = [DateTime]::UtcNow.Ticks
+    $table = if ($clearAll) { @{} } else { Read-Sessions $path }
+    $old = $table[$key]
+    $note = ""
+    # Hooks run side by side: the PostToolUse of a turn can get here after its Stop or Interrupt did.
+    if ($turn -and $old -and $old.ended -eq $turn -and $status -in @("reasoning", "allow_action", "need_user_action") -and
+        ($now - $old.endedAt) -lt [TimeSpan]::TicksPerSecond * 30) {
+      $note = "ignored reason=turn_already_completed"
+    } elseif ($status -eq "allow_action") {
+      # A question (AskUserQuestion / ExitPlanMode) is also a permission request for Claude Code: a few seconds after the
+      # red "need user action" it sends a permission_prompt notification. The question is still open: it stays.
+      foreach ($entry in @($old, $table[$anonymous])) {
+        if ($entry -and $entry.status -eq "need_user_action" -and ($now - $entry.at) -lt [TimeSpan]::TicksPerMinute * 5) {
+          $note = "kept need_user_action"
+        }
+      }
+    }
+    $fresh = (-not $note) -and $status -eq "done" -and (-not $old -or $old.status -ne "done" -or ($turn -and $old.turn -ne $turn))
+    if (-not $note) {
+      if ($key -ne $anonymous) { $table.Remove($anonymous) }
+      if (-not $clearAll) {
+        $ended = if ($endsTurn -and $turn) { $turn } elseif ($old) { $old.ended } else { "" }
+        $endedAt = if ($endsTurn -and $turn) { $now } elseif ($old) { $old.endedAt } else { 0 }
+        $table[$key] = @{ status = $status; turn = $turn; ended = $ended; endedAt = $endedAt; at = $now }
+      }
+      if (-not $DryRun) { Write-Sessions $path $table }
+    }
+    $active = @($table.Values | Where-Object { $_.status -ne "idle" }).Count
+    return @{ shown = (Get-ShownStatus $table); active = $active; note = $note; fresh = $fresh
+              previous = $(if ($old) { $old.status } else { "none" }) }
+  } finally {
+    if ($lock) { $lock.Dispose() }
+  }
+}
+
+# what the light has to show now
+function Get-CurrentStatus {
+  $dir = Get-StateDir
+  $lock = Open-SessionLock $dir
+  try { return Get-ShownStatus (Read-Sessions ([IO.Path]::Combine($dir, "ai-helper-sessions.txt"))) }
+  finally { if ($lock) { $lock.Dispose() } }
+}
+
+function Get-ShortId([string]$id) {
+  if ($id.Length -le 6) { return $id }
+  return $id.Substring($id.Length - 6)    # the end: Codex ids start with the time, so their beginnings look alike
 }
 
 function Get-TextFromPayload($payload) {
@@ -284,7 +473,7 @@ function Get-AwaitedWork($payload) {
   }
 
   $transcript = Get-PayloadValue -payload $payload -names @("transcript_path", "transcriptPath")
-  if ($transcript -and (Split-Path -Leaf $transcript) -eq "events.jsonl" -and (Test-Path -LiteralPath $transcript)) {
+  if ($transcript -and [IO.Path]::GetFileName($transcript) -eq "events.jsonl" -and [IO.File]::Exists($transcript)) {
     return @(Get-CopilotRunningShells $transcript | Where-Object { Test-Awaited $_ })
   }
 }
@@ -317,23 +506,6 @@ function Resolve-Status($mode, $payload) {
   return "reasoning"
 }
 
-# The USB transport (ESP32-C3 semaphore on a COM port, ai-helper-usb.ps1) is shared with the usage script and is
-# optional: without the file everything below runs as before, over the HTTP webhook only.
-$usbHelper = Join-Path $PSScriptRoot "ai-helper-usb.ps1"
-if (Test-Path -LiteralPath $usbHelper) {
-  . $usbHelper
-} else {
-  function Get-AiHelperTransport { return "http" }
-  function Get-AiHelperWebhookHost { return "172.16.1.15" }
-  function Find-AiHelperUsbPort { return $null }
-  function Test-AiHelperDelivered([string]$Via) { return ($Via -like "*http*") }
-  function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http, [switch]$Force) {
-    $ok = $false
-    try { $ok = [bool](& $Http) } catch {}
-    return @{ sent = $ok; via = $(if ($ok) { "http" } else { "" }); why = $(if ($ok) { "" } else { "http: unreachable" }) }
-  }
-}
-
 # USB first (the device is on the desk, no network involved); the HTTP webhook when USB is missing or busy.
 # AI_HELPER_TRANSPORT=http|usb|both overrides that, see ai-helper-usb.ps1.
 function Invoke-StatusWebhook($status) {
@@ -352,9 +524,10 @@ function Invoke-StatusWebhook($status) {
   $stateFile = Get-StateFile
   # An empty state file (e.g. caught mid-write by a parallel hook) reads as $null.
   # It holds "<status>|<transport that delivered it>"; older versions wrote just "<status>".
-  $previous = if (Test-Path $stateFile) { Get-Content $stateFile -Raw } else { $null }
+  $previous = $null
+  try { if ([IO.File]::Exists($stateFile)) { $previous = [IO.File]::ReadAllText($stateFile) } } catch {}
   $parts = ([string]$previous).Trim() -split "\|", 2
-  if (-not $Force -and $parts[0] -eq $status) {
+  if (-not $Force -and -not $script:Refresh -and $parts[0] -eq $status) {
     # Skipped only when the last delivery reached every device the transport asks for (see Test-AiHelperDelivered):
     # a status that only reached USB is sent again to the HTTP device with "both", and the other way round.
     $via = if ($parts.Count -gt 1) { $parts[1] } else { "http" }
@@ -363,29 +536,30 @@ function Invoke-StatusWebhook($status) {
     }
   }
 
-  # A question (AskUserQuestion / ExitPlanMode) is also a permission request for Claude Code: a few seconds after the
-  # red "need user action" it sends a permission_prompt notification, which would turn the light to "allow action" while the
-  # question is still open. A permission prompt cannot be waiting for the user while the question is: it never replaces a
-  # recent "need user action" (any later prompt of the agent starts with "reasoning" again, so nothing stays stuck).
-  if (-not $Force -and $status -eq "allow_action" -and $parts[0] -eq "need_user_action" -and
-      (Test-Path $stateFile) -and ((Get-Item $stateFile).LastWriteTime -gt (Get-Date).AddMinutes(-5))) {
-    return "kept need_user_action"
-  }
-
   $uri = "http://{0}/button/{1}/press" -f (Get-AiHelperWebhookHost), $endpointMap[$status]
+  $timeout = $script:SendTimeoutMs
   $http = {
     try {
-      Invoke-WebRequest -Uri $uri -Method Post -Body "" -TimeoutSec 5 -UseBasicParsing | Out-Null
+      # the request Invoke-WebRequest -Method Post -Body "" makes, without loading its module
+      $request = [System.Net.WebRequest]::Create($uri)
+      $request.Method = "POST"
+      $request.ContentType = "application/x-www-form-urlencoded"
+      $request.ContentLength = 0
+      $request.Timeout = $timeout
+      $request.GetResponse().Close()
       return $true
     } catch {
       return $false
     }
   }.GetNewClosure()
 
+  # Noted as not delivered first: if this process is killed while sending (Codex gives its Interrupt and SessionEnd
+  # hooks 3 seconds), the next hook must not take the older status for what the device shows.
+  try { [IO.File]::WriteAllText($stateFile, "$status|") } catch {}
   $sent = Invoke-AiHelperSend -UsbLines @($status) -Http $http -Force:$Force
   $note = if ($sent.why) { " ($($sent.why))" } else { "" }
   if ($sent.sent) {
-    Set-Content -Path $stateFile -Value ("{0}|{1}" -f $status, $sent.via) -NoNewline
+    try { [IO.File]::WriteAllText($stateFile, ("{0}|{1}" -f $status, $sent.via)) } catch {}
     return "sent via=$($sent.via)$note"
   }
 
@@ -409,10 +583,79 @@ try {
     exit 0
   }
 
+  $agent = Get-AgentName
+  $eventName = Get-PayloadValue -payload $payload -names @("hook_event_name", "hookEventName")
+  $sessionId = Get-PayloadValue -payload $payload -names @("session_id", "sessionId")
+  $turnId = Get-PayloadValue -payload $payload -names @("turn_id", "turnId")
+  $ids = ""
+  if ($eventName) { $ids += " event=$eventName" }
+  if ($sessionId) { $ids += " session=$(Get-ShortId $sessionId)" }
+  if ($turnId) { $ids += " turn=$(Get-ShortId $turnId)" }
+
+  # Codex Desktop runs short hidden conversations of its own next to yours: after an answer one starts, gets a prompt
+  # and is interrupted, and it never stops. They are not saved to disk, so their hooks carry no transcript.
+  if ($agent -eq "codex" -and $payload -and $payload.PSObject.Properties["transcript_path"] -and
+      -not $payload.transcript_path -and $env:AI_HELPER_CODEX_EPHEMERAL -ne "show") {
+    Write-HookLog "mode=$Mode filter=$PayloadFilter result=ignored reason=hidden_codex_thread$ids$(Get-Timing)"
+    exit 0
+  }
+
   $status = Resolve-Status -mode $Mode -payload $payload
-  $result = if ($DryRun) { "dry-run" } else { Invoke-StatusWebhook -status $status }
+  # Codex ends these two after 3 seconds: do not wait long for a device that does not answer.
+  $script:SendTimeoutMs = if ($agent -eq "codex" -and $eventName -in @("Interrupt", "SessionEnd")) { 1000 } else { 5000 }
+
+  # Put it on record first: that is quick. Loading the transport and reaching the device is the slow part.
+  # -Force without a conversation is somebody by hand (set-idle, diagnose-mqtt): idle forgets every conversation, any
+  # other status is sent as asked.
+  $manual = $Force -and -not $sessionId
+  $useTable = -not ($manual -and $status -ne "idle")
+  $state = @{ shown = $status; active = 0; note = ""; fresh = $false; previous = "none" }
+  if ($useTable) {
+    $anonymous = "${agent}:-"
+    $key = if ($sessionId) { "${agent}:$($sessionId -replace '\s', '_')" } else { $anonymous }
+    $endsTurn = ($Mode -in @("classify-stop", "done", "idle")) -and ($status -ne "reasoning")
+    $state = Update-Sessions -key $key -anonymous $anonymous -status $status -turn ([string]$turnId -replace '\s', '_') `
+      -endsTurn $endsTurn -clearAll ($manual -and $status -eq "idle")
+  }
+  $shown = $state.shown
+  # The device can change what it shows by itself ("Done Auto Idle", its web page), so a new completion is sent even
+  # when done was the last thing it was told.
+  $script:Refresh = $state.fresh -and $shown -eq "done"
+
+  # The USB transport (ESP32-C3 semaphore on a COM port, ai-helper-usb.ps1) is shared with the usage script and is
+  # optional: without the file everything below runs as before, over the HTTP webhook only.
+  $usbHelper = [IO.Path]::Combine($PSScriptRoot, "ai-helper-usb.ps1")
+  if ([IO.File]::Exists($usbHelper)) {
+    . $usbHelper
+  } else {
+    function Get-AiHelperTransport { return "http" }
+    function Get-AiHelperWebhookHost { return "172.16.1.15" }
+    function Find-AiHelperUsbPort { return $null }
+    function Test-AiHelperDelivered([string]$Via) { return ($Via -like "*http*") }
+    function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http, [switch]$Force) {
+      $ok = $false
+      try { $ok = [bool](& $Http) } catch {}
+      return @{ sent = $ok; via = $(if ($ok) { "http" } else { "" }); why = $(if ($ok) { "" } else { "http: unreachable" }) }
+    }
+  }
+
+  if ($DryRun) {
+    $result = "dry-run"
+  } else {
+    $result = Invoke-StatusWebhook -status $shown
+    # Another conversation may have reported while this one was sending (that can take seconds), and its send may have
+    # arrived first: look again and send what holds now, so the last one to reach the device is not out of date.
+    for ($i = 0; $i -lt 2 -and $useTable -and $result -like "sent*"; $i++) {
+      $current = Get-CurrentStatus
+      if ($current -eq $shown) { break }
+      $shown = $current
+      $script:Refresh = $false
+      $result = Invoke-StatusWebhook -status $shown
+    }
+  }
+  if ($state.note) { $result = if ($result -eq "unchanged") { $state.note } else { "$($state.note); $result" } }
   $awaiting = if ($script:AwaitedCount) { " awaiting=$($script:AwaitedCount)" } else { "" }
-  Write-HookLog "mode=$Mode filter=$PayloadFilter status=$status result=$result$awaiting"
+  Write-HookLog "mode=$Mode filter=$PayloadFilter status=$status result=$result$awaiting$ids previous=$($state.previous) device=$shown sessions=$($state.active)$(Get-Timing)"
 } catch {
   Write-HookLog "mode=$Mode filter=$PayloadFilter error=$($_.Exception.Message)"
 }

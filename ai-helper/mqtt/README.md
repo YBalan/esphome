@@ -86,8 +86,8 @@ for a moment and plug it in away from the old WiFi; after about a minute `AP-AI-
    - broker address: the same as in step 1
    - user name `hooks` and its password
    - topic base: from step 2 (paste it)
-4. It installs the hooks for Claude Code and GitHub Copilot, then makes a test: **the semaphore shows Reasoning for
-   3 seconds, then Idle**. (`install-mqtt.bat claude` installs only Claude Code; `codex` adds OpenAI Codex.)
+4. It installs the hooks for Claude Code and GitHub Copilot (and OpenAI Codex when the computer has it), then makes a test: **the semaphore shows Reasoning for
+   3 seconds, then Idle**. (`install-mqtt.bat claude` installs only Claude Code, `codex` only OpenAI Codex. For Codex also trust the hooks: desktop app **Settings > Hooks**, CLI `/hooks`.)
 5. Restart Claude Code (and Copilot) on the WorkSpace, they read hooks at start.
 
 ## Step 5 - Check

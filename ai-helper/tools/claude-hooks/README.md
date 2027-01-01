@@ -50,7 +50,7 @@ Copilot hook has both commands.
 | Claude Code | `settings-hooks.json` -> `~/.claude/settings.json` (`claude-hooks/install.ps1`) | `powershell.exe ... -Command '...'` | `'<abs path>/pwsh' -NoProfile -Command '...'` |
 | Devin (CLI, Desktop) | reads the same `~/.claude/settings.json`; `DEVIN_PROJECT_DIR` marks it | same as Claude | same as Claude |
 | GitHub Copilot | `ai-helper.json` -> `~/.copilot/hooks/` (`copilot-hooks/install.ps1`) | its `powershell` field | its `bash` field (`'<abs path>/pwsh' -NoProfile -File ...`) |
-| OpenAI Codex (CLI, ChatGPT desktop app) | `hooks.template.json` -> `~/.codex/hooks.json` (`codex-hooks/install.ps1`) | `powershell.exe ... -File "<script>"` | `'<abs path>/pwsh' -NoProfile -File "<script>"` |
+| OpenAI Codex (desktop app, CLI) | `hooks.template.json` -> `~/.codex/hooks.json` (`codex-hooks/install.ps1`) | `powershell.exe ... -File "<script>"` | `'<abs path>/pwsh' -NoProfile -File "<script>"` |
 
 **Why the absolute path of `pwsh` (macOS / Linux).** An agent started from Finder, the Dock or a desktop launcher does not
 inherit the PATH of your shell: Homebrew's `/opt/homebrew/bin` (and often `/usr/local/bin`) is not in it. The `.command`
@@ -63,9 +63,11 @@ move or reinstall PowerShell elsewhere, run the installer again (`install.ps1 -C
 `diagnose-mqtt` runs the installed command with the PATH of such an app (`/usr/bin:/bin:/usr/sbin:/sbin`) to prove it.
 
 Events that all four have: session start (`idle`), prompt and tool use (`reasoning`), stop (`classify-stop`), session end (`idle`).
+A `-Mode` is the status of **one conversation**; the light shows the most urgent of all of them
+([several conversations](../../README.md#several-conversations-at-once)).
 The rest is deliberate: the question/plan tools and the Devin permission events only exist in the Claude format, Copilot has
 `Notification` but no `PreToolUse`/`PermissionRequest` (fail-closed there), Codex has `PermissionRequest` and `Interrupt` but no
-question event. Run live on a real Devin (Windows, USB semaphore, see [Devin](../../README.md#devin)); not run on a real Codex, Mac or Linux box yet; Windows is the tested platform. What is tested for
+question event. Run live on a real Devin (Windows, USB semaphore, see [Devin](../../README.md#devin)); Codex: run live with the Windows desktop app ([its README](../codex-hooks/README.md)). Not run on a real Mac or Linux box yet; Windows is the tested platform. What is tested for
 macOS and Linux: `tools/test-unix-hooks.ps1` (VS Code task **AI Helper: test Unix install + hooks in Docker**) installs the zip in an
 Ubuntu container as a normal user, runs every installed hook command with the empty environment of an app started from Finder, and
 drives the USB transport against a fake semaphore on a pseudo-terminal.
@@ -88,14 +90,14 @@ implementation), so every rule below about the script applies there too. Copilot
 
 | Script | What it does |
 |---|---|
-| `ai-helper-status-sync.ps1 -Mode <status> [-Force]` | Sends the status to the USB semaphore and/or presses the status webhook on the WiFi device, per `AI_HELPER_TRANSPORT` (skips as `unchanged` only when the status equals the cached one **and** the wanted transport(s) already got it, so with `both` a USB-only delivery is still followed by the WiFi call; the last status and how it was delivered, `<status>\|<via>`, is cached in `%TEMP%\ai-helper-status-hooks\ai-helper-status.txt`, one file for every workspace). `-Force` sends even when the cache says it was delivered (`set-idle.bat` uses it). Always exits 0 and logs to `%TEMP%\ai-helper-status-hooks\hook.log` (mode, filter, status, result, `cwd` of the workspace; the `[devin]`/`[claude]`/`[other]` tag is only a guess from environment variables, see below). |
+| `ai-helper-status-sync.ps1 -Mode <status> [-Force]` | Sends the status to the USB semaphore and/or presses the status webhook on the WiFi device, per `AI_HELPER_TRANSPORT` (skips as `unchanged` only when the status equals the cached one **and** the wanted transport(s) already got it, so with `both` a USB-only delivery is still followed by the WiFi call; the last status and how it was delivered, `<status>\|<via>`, is cached in `%TEMP%\ai-helper-status-hooks\ai-helper-status.txt`, one file for every workspace). `-Force` sends even when the cache says it was delivered (`set-idle.bat` uses it). What is sent is the most urgent status of all conversations (`ai-helper-sessions.txt` in the same folder, [details](../../README.md#several-conversations-at-once)); `-Force` without a session id is you: `idle` forgets every conversation, any other status is sent as asked. Always exits 0 and logs to `%TEMP%\ai-helper-status-hooks\hook.log` (mode, filter, status, result, `cwd` of the workspace; the `[devin]`/`[claude]`/`[other]` tag is only a guess from environment variables, see below). |
 | `ai-helper-usage-sync.ps1` | Pushes the Claude plan usage gauge. Does nothing unless run by Claude Code (`CLAUDE_PROJECT_DIR`/`CLAUDECODE` set), never under Devin (`DEVIN_PROJECT_DIR` set), or with `-Override`. |
 | `ai-helper-usb.ps1` | **Not a hook.** The USB transport both scripts dot-source: finds the ESP32-C3 semaphore's COM port (`VID_303A&PID_1001`), sends the command lines under a named mutex, checks the `@ok` replies, and calls the script's HTTP webhook when USB is missing or busy. Protocol, board and environment variables (`AI_HELPER_TRANSPORT`, `AI_HELPER_USB_SERIAL`): [`../../README.md`](../../README.md#usb-semaphore-esp32-c3). `AI_HELPER_TRANSPORT` is read from the process environment and, when empty there, from the stored user value, so a `setx` also works for sessions that are already running. The default `auto` skips the WiFi device while USB works; use `both` to drive both. Without this file next to them the scripts work as before, HTTP only. |
 
 Other agents run these scripts too: [Copilot](../copilot-hooks/README.md) and [Codex](../codex-hooks/README.md) have
 their own installers that copy them, and **Devin** (CLI/Desktop) reads `~/.claude/settings.json` by default, so these
 hooks fire in Devin sessions too (see [Devin](../../README.md#devin); tested live on a real Windows PC). The `[claude]`, `[codex]`,
-`[devin]` or `[other]` tag in `hook.log` is a guess: the installed folder (`.codex`), `DEVIN_PROJECT_DIR`,
+`[devin]` or `[other]` tag in `hook.log` is a guess: the installed folder (`.codex`, or one whose `hooks.json` runs the script), `DEVIN_PROJECT_DIR`,
 `CLAUDE_PROJECT_DIR`/`CLAUDECODE`.
 
 Event mapping in `~/.claude/settings.json`:
@@ -110,7 +112,7 @@ Event mapping in `~/.claude/settings.json`:
 | `Notification` `permission_prompt` (Claude/Copilot; Devin has no `Notification`) | status `allow_action` |
 | `Notification` `elicitation_dialog` | status `need_user_action` |
 | `Stop` | status `classify-stop`, plus usage sync |
-| `SessionStart` (matcher `startup\|resume\|clear`, not `compact`: a compaction happens in the middle of work) | status `idle` (a new, resumed or cleared session starts from Idle, e.g. after the light was left on Done) |
+| `SessionStart` (matcher `startup\|resume\|clear`, not `compact`: a compaction happens in the middle of work) | status `idle` for this session (a new, resumed or cleared one starts from Idle; another session's `Done` stays on the light) |
 | `SessionEnd` | status `idle` (the session was closed or cleared; goes to the USB and/or the WiFi semaphore like every other status, per `AI_HELPER_TRANSPORT`) |
 
 `PreToolUse` and `Notification` commands also pass a `-PayloadFilter` to the status script. Copilot loads

@@ -7,10 +7,11 @@ the hooks of your coding agents, the address of the semaphore, the "http" transp
   Windows:        install-webhook.bat   (in the zip; asks for the address; or: powershell -NoProfile -ExecutionPolicy Bypass -File install-webhook.ps1)
   macOS / Linux:  pwsh -NoProfile -File install-webhook.ps1        (PowerShell 7: macOS 'brew install --cask powershell')
 
-  install-webhook.ps1                          asks for the address of the semaphore; Claude Code and Copilot hooks
+  install-webhook.ps1                          asks for the address of the semaphore; Claude Code and Copilot hooks, and
+                                               the Codex hooks when this computer has Codex
   install-webhook.ps1 -Address 192.168.1.50    no question (an IP address or a name: ai-semaphore.local, with :port if it is not 80)
   install-webhook.ps1 claude                   only the Claude Code hooks (Devin reads the same ~/.claude hooks); also copilot, codex, or a list
-  install-webhook.ps1 codex                    only the OpenAI Codex hooks (not in the default: it creates ~/.codex)
+  install-webhook.ps1 codex                    only the OpenAI Codex hooks
   -Transport both                              the hooks update the WiFi semaphore AND a USB one (default: http = WiFi only)
   -NoTest                                      do not look for the semaphore first and do not blink it afterwards (it is then
                                                installed even when the semaphore is off or not reachable from here)
@@ -46,8 +47,7 @@ $psHost = if ($onWindows) { 'powershell.exe' } else { (Get-Process -Id $PID).Pat
 $psArgs = if ($onWindows) { @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File') } else { @('-NoProfile', '-File') }
 
 $Agents = @($Agents | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
-if ($Agents -contains 'all') { $Agents = @('claude', 'copilot') }
-foreach ($a in $Agents) { if ($a -notin @('claude', 'copilot', 'codex')) { throw "Unknown agent '$a'. Use: install-webhook.ps1 [claude|copilot|codex]" } }
+foreach ($a in $Agents) { if ($a -notin @('claude', 'copilot', 'codex', 'all')) { throw "Unknown agent '$a'. Use: install-webhook.ps1 [claude|copilot|codex]" } }
 if (-not (Test-Path -LiteralPath $helper)) { throw 'claude-hooks/ai-helper-usb.ps1 is not next to this script. Keep the whole folder together.' }
 . $helper
 
@@ -109,14 +109,33 @@ if (-not $NoTest) {
 }
 
 # ---- 1. hooks ---------------------------------------------------------------------------------------------------------
+# Without a list of agents: Claude Code and Copilot, and Codex when this computer has it (a list you give stays as it is)
+$codexAuto = $false
+if ((-not $PSBoundParameters.ContainsKey('Agents') -or $Agents -contains 'all')) {
+  $codexGiven = $Agents -contains 'codex' -and $PSBoundParameters.ContainsKey('Agents')
+  $Agents = @('claude', 'copilot')
+  $codex = Join-Path (Join-Path $here 'codex-hooks') 'install.ps1'
+  if ($codexGiven) { $Agents += 'codex' }
+  elseif (Test-Path -LiteralPath $codex) {
+    $why = & $psHost @psArgs $codex -Detect
+    if ($LASTEXITCODE -eq 0) {
+      $Agents += 'codex'; $codexAuto = $true
+      Write-Host "Codex found ($why): its hooks are installed too. To leave it out, name the agents: claude,copilot"
+    }
+  }
+}
 $failed = $false
+$codexSkipped = $false
 foreach ($a in $Agents) {
   $installer = Join-Path (Join-Path $here "$a-hooks") 'install.ps1'
   Write-Host ''
   Write-Host "=== $a hooks"
   if (-not (Test-Path -LiteralPath $installer)) { Write-Host "$a-hooks/install.ps1 is not next to this script. Keep the whole folder together."; $failed = $true; break }
   & $psHost @psArgs $installer
-  if ($LASTEXITCODE -ne 0) { $failed = $true; break }
+  if ($LASTEXITCODE -ne 0) {
+    if ($a -eq 'codex' -and $codexAuto) { $codexSkipped = $true; continue }   # nobody asked for it: do not stop the rest
+    $failed = $true; break
+  }
 }
 
 # ---- 2. the address ---------------------------------------------------------------------------------------------------
@@ -177,5 +196,6 @@ if (-not $failed -and -not $NoTest) {
 Write-Host ''
 if ($failed) { Write-Host 'Something failed, see the messages above.'; exit 1 }
 Write-Host 'Done. Restart your agents (and VS Code if you start them from it): the hooks and the transport setting are read when a session starts.'
-if ($Agents -contains 'codex') { Write-Host 'For Codex also run /hooks in Codex and trust the AI Helper hooks.' }
+if ($codexSkipped) { Write-Host 'WARNING: the Codex hooks were NOT installed (see above); everything else was. Fix that and run this again with: codex' }
+elseif ($Agents -contains 'codex') { Write-Host 'For Codex: quit it completely and start it again, then trust the AI Helper hooks (desktop app: Settings > Hooks; CLI: /hooks).' }
 exit 0

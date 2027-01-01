@@ -34,7 +34,7 @@ Event mapping in `ai-helper.json` (PascalCase event names — Copilot then sends
 | `Notification` (matcher `permission_prompt`) | `allow_action` | `Allow Action` |
 | `Notification` (matcher `elicitation_dialog`) | `need_user_action` | `Need User Action` |
 | `Stop` | `classify-stop` | `Done`, or `Reasoning` while a background shell runs (see below) |
-| `SessionStart` | `idle` | `Idle` (a Copilot session starts from Idle, e.g. after the light was left on Done) |
+| `SessionStart` | `idle` | `Idle` (this session starts from Idle; another conversation's `Done` stays on the light) |
 | `SessionEnd` | `idle` | `Idle` (the Copilot session ended; to the USB and/or the WiFi semaphore per `AI_HELPER_TRANSPORT`) |
 
 Differences from the Claude wiring, on purpose:
@@ -81,7 +81,8 @@ Rules for editing the `powershell` commands in `ai-helper.json`:
 Diagnostics are shared with the Claude hooks: every run appends one line to
 `%TEMP%\ai-helper-status-hooks\hook.log`, tagged `[other]` in Copilot sessions (no `CLAUDE_PROJECT_DIR` /
 `CLAUDECODE` in the environment), and the last sent status is cached in
-`%TEMP%\ai-helper-status-hooks\ai-helper-status.txt` — one state for both agents, so whichever agent changes
-the status last wins and unchanged statuses are not re-sent (the state file also records how the status was delivered, `usb`, `http` or `usb+http`, so with `AI_HELPER_TRANSPORT=both` a status that only reached the USB board is still sent to the WiFi device). If the light does not follow Copilot, check that
+`%TEMP%\ai-helper-status-hooks\ai-helper-status.txt` (what the light was last told). Each conversation of each agent
+has its own status and the light shows the most urgent one ([several conversations](../../README.md#several-conversations-at-once));
+unchanged statuses are not re-sent (the state file also records how the status was delivered, `usb`, `http` or `usb+http`, so with `AI_HELPER_TRANSPORT=both` a status that only reached the USB board is still sent to the WiFi device). If the light does not follow Copilot, check that
 log first; in a **sandboxed** Copilot CLI session the hook runs under the sandbox network policy, which may
 block the plain-HTTP call to the device (`result=device unreachable` in the log).

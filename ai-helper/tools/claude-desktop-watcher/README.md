@@ -43,7 +43,8 @@ the hooks first). **It has not been run with Devin, and its button names are gue
 3. Write them to `buttons-devin.json` in the same folder, e.g. `{"busy":"^Cancel$","allow":"^(Run|Reject)$","ask":"^Skip$"}`,
    and run `install-devin-watcher` again.
 
-With the hooks and this watcher both active, both drive the light.
+With the hooks and this watcher both active, both drive the light: the window counts as one more conversation, and the
+light shows the most urgent one ([several conversations](../../README.md#several-conversations-at-once)).
 
 Limits (both watchers):
 
@@ -52,4 +53,5 @@ Limits (both watchers):
 - `Stop response`, `Stop` and `Skip` were recorded from the app (version 19.56994.1). The `Allow` / `Deny` names are assumed
   and have not been seen on a real prompt.
 
-Log: `%TEMP%\ai-helper-status-hooks\hook.log`, lines with `cwd=claude-desktop-window`.
+Log: `%TEMP%\ai-helper-status-hooks\hook.log`, lines with `cwd=claude-desktop-window` (the Devin watcher:
+`cwd=devin-desktop-window`).

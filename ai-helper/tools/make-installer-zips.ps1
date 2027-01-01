@@ -140,7 +140,9 @@ Turning the light off without Home Assistant or the web page:
   - set-idle sets Idle right now, e.g. after you interrupted an agent with Ctrl+C, which runs no hook.
 Hooks you already have are kept: the installers merge theirs into your agent settings and only replace older copies of
 their own scripts. It is safe to run them again; what is replaced is first copied to ~/.claude/backups, ~/.copilot/backups
-and ~/.codex/backups. Agents: Claude Code (Devin reads the same hooks), GitHub Copilot, OpenAI Codex (add the word codex).
+and ~/.codex/backups. Agents: Claude Code (Devin reads the same hooks) and GitHub Copilot, plus OpenAI Codex when this computer
+has it (to choose yourself, name them: claude, copilot, codex).
+Codex only: quit it completely and start it again, then trust the AI Helper hooks (desktop app: Settings > Hooks; CLI: /hooks).
 Taking the hooks out again removes ONLY the AI Helper's: every other hook (also one in the same file or group) and every other
 setting stays, and what is changed is copied to <agent folder>/backups/ai-helper-uninstall-<time> first. -Check shows what would go.
 "@
@@ -153,10 +155,10 @@ Extract this zip to any folder, keep the folders next to the .bat files, then pi
 
 A. The semaphore (ESP32-C3) is plugged into THIS PC
    1. Plug it into a USB port. Windows 10/11 needs no driver for it.
-   2. Double-click install-usb.bat. It installs the Claude Code and GitHub Copilot hooks for your user, sets
-      AI_HELPER_TRANSPORT=usb (the COM port only, never the WiFi webhook) and pings the board.
+   2. Double-click install-usb.bat. It installs the Claude Code and GitHub Copilot hooks for your user (and the
+      OpenAI Codex hooks when this PC has Codex), sets AI_HELPER_TRANSPORT=usb (the COM port only, never the WiFi
+      webhook) and pings the board.
         install-usb.bat claude     only Claude Code (also: copilot, codex, or a list: claude,copilot)
-        install-usb.bat codex      only OpenAI Codex (not in the default); afterwards run /hooks in Codex and trust the hooks
    3. Restart your agents, and VS Code if you start them from it.
 
 B. The semaphore is somewhere else; this PC is an AWS WorkSpace or a remote dev box
@@ -196,10 +198,9 @@ $ps7
 Unzip, keep the folders next to the .command files, then pick ONE of these:
 
 A. The semaphore (ESP32-C3) is plugged into THIS Mac (no driver needed; allow the accessory if macOS asks)
-   Double-click install-usb.command. It installs the Claude Code and GitHub Copilot hooks for your user, selects the
-   usb transport (~/.ai-helper/transport) and pings the board.
+   Double-click install-usb.command. It installs the Claude Code and GitHub Copilot hooks for your user (and the
+   Codex hooks when this Mac has Codex), selects the usb transport (~/.ai-helper/transport) and pings the board.
    Or in Terminal:   sh install-usb.command            sh install-usb.command claude,codex
-   (Codex is not in the default; afterwards run /hooks in Codex and trust the hooks.)
 
 B. The semaphore is somewhere else (this Mac reaches it through an MQTT broker)
    Double-click install-mqtt.command; it asks for the broker, the PUBLISH-ONLY user name and password and the topic
@@ -235,10 +236,9 @@ $ps7
 Unzip, keep the folders together, then in a terminal in this folder pick ONE of these:
 
 A. The semaphore (ESP32-C3) is plugged into THIS computer
-   pwsh -NoProfile -File tools/install-usb.ps1                 Claude Code and GitHub Copilot hooks
+   pwsh -NoProfile -File tools/install-usb.ps1                 Claude Code and GitHub Copilot hooks (Codex too if found)
    pwsh -NoProfile -File tools/install-usb.ps1 claude,codex    a choice (claude, copilot, codex)
    Your user needs access to /dev/ttyACM* (usually: sudo usermod -aG dialout `$USER, then log in again).
-   (Codex is not in the default; afterwards run /hooks in Codex and trust the hooks.)
 
 B. The semaphore is somewhere else (this machine reaches it through an MQTT broker)
    pwsh -NoProfile -File tools/install-mqtt.ps1                asks for the broker, the PUBLISH-ONLY user name and password, the topic base

@@ -163,8 +163,9 @@ function Resolve-CardState([bool]$busy, [bool]$skip) {
 function Send-Status([string]$status) {
   Write-Host ('{0:HH:mm:ss}  {1}' -f (Get-Date), $status)
   if ($DryRun) { return }
-  # a payload, so that the script does not wait on stdin; cwd names the source in hook.log
-  & $sync -Mode $status -PayloadJson '{"cwd":"claude-desktop-window"}'
+  # a payload, so that the script does not wait on stdin; cwd names the source in hook.log, session_id keeps the
+  # window's status apart from the conversations of the agents that run hooks
+  & $sync -Mode $status -PayloadJson ('{{"cwd":"{0}-desktop-window","session_id":"{0}-desktop-window"}}' -f $App)
 }
 
 $state = 'none'

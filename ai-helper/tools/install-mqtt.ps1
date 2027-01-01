@@ -15,7 +15,8 @@ box): the hooks publish every status to an MQTT broker, and a semaphore flashed 
 
 What it does (it logs in to the broker first: a wrong address, user name or password stops it before anything is
 changed; -NoTest skips that check):
-  1. installs the hooks of the chosen agents (the same installers install-usb runs; default: claude, copilot)
+  1. installs the hooks of the chosen agents (the same installers install-usb runs; default: claude, copilot, and codex
+     when this computer has Codex)
   2. writes ~/.ai-helper/mqtt.json; on Windows the password is encrypted with DPAPI for this user (it cannot be read on
      another PC or by another user), on macOS/Linux the file is mode 600 (only you can read it)
   3. selects the mqtt transport: AI_HELPER_TRANSPORT=mqtt for your user (Windows) or ~/.ai-helper/transport (macOS/Linux)
@@ -61,7 +62,21 @@ if ($Uninstall) {
   exit 0
 }
 
-if ($Agents -contains 'all') { $Agents = @('claude', 'copilot') }
+# Without a list of agents: Claude Code and Copilot, and Codex when this computer has it (a list you give stays as it is)
+$codexAuto = $false
+if ((-not $PSBoundParameters.ContainsKey('Agents') -or $Agents -contains 'all')) {
+  $codexGiven = $Agents -contains 'codex' -and $PSBoundParameters.ContainsKey('Agents')
+  $Agents = @('claude', 'copilot')
+  $codex = Join-Path (Join-Path $here 'codex-hooks') 'install.ps1'
+  if ($codexGiven) { $Agents += 'codex' }
+  elseif (-not $NoHooks -and (Test-Path -LiteralPath $codex)) {
+    $why = & $psHost @psArgs $codex -Detect
+    if ($LASTEXITCODE -eq 0) {
+      $Agents += 'codex'; $codexAuto = $true
+      Write-Host "Codex found ($why): its hooks are installed too. To leave it out, name the agents: claude,copilot"
+    }
+  }
+}
 foreach ($a in $Agents) { if ($a -notin @('claude', 'copilot', 'codex')) { throw "Unknown agent '$a' (claude, copilot, codex)" } }
 
 if (-not $Broker)   { $Broker = Read-Host 'MQTT broker address (copy it exactly from the EMQX page, <id>.<region>.emqxsl.com)' }
@@ -113,11 +128,15 @@ if (-not $NoTest) {
 }
 
 # 1. hooks
+$codexSkipped = $false
 foreach ($a in $(if ($NoHooks) { @() } else { $Agents })) {
   Write-Host ""
   Write-Host "=== $a hooks"
   & $psHost @psArgs (Join-Path (Join-Path $here "$a-hooks") 'install.ps1')
-  if ($LASTEXITCODE -ne 0) { throw "$a hook installer failed" }
+  if ($LASTEXITCODE -ne 0) {
+    if ($a -eq 'codex' -and $codexAuto) { $codexSkipped = $true; continue }   # nobody asked for it: do not stop the rest
+    throw "$a hook installer failed"
+  }
 }
 
 # 2. settings (password encrypted for this user with DPAPI, via .NET: see ConvertTo-AiHelperProtectedText)
@@ -167,4 +186,6 @@ if (-not $NoTest) {
 
 Write-Host ""
 Write-Host 'Restart Claude Code / Copilot sessions on this machine: hooks and the transport setting are read when a session starts.'
+if ($codexSkipped) { Write-Host 'WARNING: the Codex hooks were NOT installed (see above); everything else was. Fix that and run this again with: codex' }
+elseif (-not $NoHooks -and $Agents -contains 'codex') { Write-Host 'For Codex: quit it completely and start it again, then trust the AI Helper hooks (desktop app: Settings > Hooks; CLI: /hooks).' }
 exit 0

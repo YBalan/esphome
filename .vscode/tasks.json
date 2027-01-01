@@ -115,7 +115,7 @@
     },
     {
       "label": "AI Helper: install Codex hooks",
-      "detail": "Copies ai-helper/tools/codex-hooks (plus the shared status script) to ~/.codex/hooks and merges the hooks into ~/.codex/hooks.json (keeps your own hooks, backs up what it changes, safe to repeat). Afterwards run /hooks in Codex to trust the hooks and restart Codex sessions.",
+      "detail": "Copies ai-helper/tools/codex-hooks (plus the shared status script) to ~/.codex/hooks and merges the hooks into ~/.codex/hooks.json (keeps your own hooks, backs up what it changes, safe to repeat). Afterwards restart Codex and trust the hooks (desktop app: Settings > Hooks; CLI: /hooks).",
       "type": "process",
       "command": "pwsh",
       "args": [
@@ -198,7 +198,7 @@
     },
     {
       "label": "AI Helper: install USB hooks (semaphore on this PC)",
-      "detail": "Installs the Claude Code and Copilot hooks (add 'codex' to the arguments for Codex) and selects the USB transport, then pings the board. Same as install-usb in the zips.",
+      "detail": "Installs the Claude Code and Copilot hooks (and the Codex hooks when this computer has Codex) and selects the USB transport, then pings the board. Same as install-usb in the zips.",
       "type": "process",
       "command": "pwsh",
       "args": [
@@ -254,7 +254,7 @@
     },
     {
       "label": "AI Helper: install WiFi webhook hooks (semaphore on the network)",
-      "detail": "Asks for the address of the WiFi semaphore (IP or ai-semaphore.local), checks that it answers, installs the Claude Code and Copilot hooks (add codex to the arguments for Codex), writes the address to ~/.ai-helper/webhook, selects the http transport and shows Reasoning for 2 seconds, then Idle. Same as install-webhook in the zips. Add -Address <ip> to the arguments to skip the question.",
+      "detail": "Asks for the address of the WiFi semaphore (IP or ai-semaphore.local), checks that it answers, installs the Claude Code and Copilot hooks (and the Codex hooks when this computer has Codex), writes the address to ~/.ai-helper/webhook, selects the http transport and shows Reasoning for 2 seconds, then Idle. Same as install-webhook in the zips. Add -Address <ip> to the arguments to skip the question.",
       "type": "process",
       "command": "pwsh",
       "args": [

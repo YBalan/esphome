@@ -60,7 +60,8 @@ function Get-AiHelperTempDir {
   return $dir
 }
 
-function Get-AiHelperDataDir { Join-Path (Get-AiHelperHome) '.ai-helper' }
+# The functions on the way of every hook call .NET rather than cmdlets: see ConvertFrom-HookJson in the status script.
+function Get-AiHelperDataDir { [IO.Path]::Combine((Get-AiHelperHome), '.ai-helper') }
 
 # VID_303A&PID_1001 is the USB Serial/JTAG block that every ESP32-C3/C6/H2/S3 has; the board shows up as a COM port
 # without any driver. Windows lists the CDC part as the "MI_00" child of the composite device; its parent key is named
@@ -77,8 +78,8 @@ function Get-AiHelperTransport {
   if (-not $t) {
     # Every OS (the only stored setting on macOS/Linux): the first line of ~/.ai-helper/transport.
     try {
-      $file = Join-Path (Get-AiHelperDataDir) 'transport'
-      if (Test-Path -LiteralPath $file) { $t = ([string](Get-Content -LiteralPath $file -TotalCount 1)).Trim().ToLowerInvariant() }
+      $file = [IO.Path]::Combine((Get-AiHelperDataDir), 'transport')
+      if ([IO.File]::Exists($file)) { foreach ($line in [IO.File]::ReadLines($file)) { $t = $line.Trim().ToLowerInvariant(); break } }
     } catch {}
   }
   if ($t -in @('usb', 'http', 'both', 'mqtt')) { return $t }
@@ -99,14 +100,14 @@ function ConvertTo-AiHelperWebhookHost([string]$Text) {
 }
 
 function Get-AiHelperWebhookHost {
-  $candidates = New-Object System.Collections.Generic.List[string]
+  $candidates = [System.Collections.Generic.List[string]]::new()
   $candidates.Add([string]$env:AI_HELPER_WEBHOOK_HOST)
   if ($script:AiHelperWindows) {
     try { $candidates.Add([string][Environment]::GetEnvironmentVariable('AI_HELPER_WEBHOOK_HOST', 'User')) } catch {}
   }
   try {
-    $file = Join-Path (Get-AiHelperDataDir) 'webhook'
-    if (Test-Path -LiteralPath $file) { $candidates.Add([string](Get-Content -LiteralPath $file -TotalCount 1)) }
+    $file = [IO.Path]::Combine((Get-AiHelperDataDir), 'webhook')
+    if ([IO.File]::Exists($file)) { foreach ($line in [IO.File]::ReadLines($file)) { $candidates.Add($line); break } }
   } catch {}
   foreach ($c in $candidates) {
     $h = ConvertTo-AiHelperWebhookHost $c
@@ -237,14 +238,14 @@ function Send-AiHelperUsb([string[]]$Lines, [int]$TimeoutMs = 1000) {
   $port = Find-AiHelperUsbPort
   if (-not $port) { return @{ ok = $false; detail = 'no usb device' } }
 
-  $mutex = New-Object System.Threading.Mutex($false, 'Global\ai-helper-usb-serial')
+  $mutex = [System.Threading.Mutex]::new($false, 'Global\ai-helper-usb-serial')
   $locked = $false
   $sp = $null
   try {
     try { $locked = $mutex.WaitOne($TimeoutMs) } catch [System.Threading.AbandonedMutexException] { $locked = $true }
     if (-not $locked) { return @{ ok = $false; detail = 'busy (another hook)' } }
 
-    $sp = New-Object System.IO.Ports.SerialPort($port, 115200, [System.IO.Ports.Parity]::None, 8, [System.IO.Ports.StopBits]::One)
+    $sp = [System.IO.Ports.SerialPort]::new($port, 115200, [System.IO.Ports.Parity]::None, 8, [System.IO.Ports.StopBits]::One)
     # The USB Serial/JTAG block resets the chip or enters the bootloader on certain DTR/RTS sequences: never drive them.
     $sp.DtrEnable = $false
     $sp.RtsEnable = $false
@@ -260,7 +261,7 @@ function Send-AiHelperUsb([string[]]$Lines, [int]$TimeoutMs = 1000) {
       }
     }
 
-    $replies = New-Object System.Collections.Generic.List[string]
+    $replies = [System.Collections.Generic.List[string]]::new()
     foreach ($line in $Lines) {
       $sp.DiscardInBuffer()
       $sp.WriteLine($line)
@@ -662,8 +663,8 @@ function Send-AiHelperMqtt([string[]]$Lines, [int]$TimeoutMs = 4000, [switch]$Fo
 # $true when the webhook call worked. Returns @{ sent = bool; via = 'usb'|'http'|'mqtt'|'usb+http'|''; why = text }.
 function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http, [switch]$Force) {
   $mode = Get-AiHelperTransport
-  $via = New-Object System.Collections.Generic.List[string]
-  $why = New-Object System.Collections.Generic.List[string]
+  $via = [System.Collections.Generic.List[string]]::new()
+  $why = [System.Collections.Generic.List[string]]::new()
 
   if ($mode -eq 'mqtt') {
     $mq = Send-AiHelperMqtt -Lines $UsbLines -Force:$Force

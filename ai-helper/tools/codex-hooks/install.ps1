@@ -1,8 +1,10 @@
 <#
-Installs the AI Helper Codex hooks at USER level (Codex CLI and the Codex part of the ChatGPT desktop app).
+Installs the AI Helper Codex hooks at USER level (Codex desktop app and Codex CLI; installing needs neither of them to run).
 
   Windows:        powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1           install / update
-                  powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Check    report differences only (exit 1 = not in sync)
+                  powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Check    report only (exit 1 = not in sync); also
+                  what Codex has recorded: which hooks have a trust record, and the last [codex] line of the hook log
+                  install.ps1 -Detect    is there a Codex on this computer? exit 0 and the reason / exit 1 (the device installers ask)
   macOS / Linux:  pwsh -NoProfile -File install.ps1 [-Check]       (PowerShell 7: macOS 'brew install --cask powershell')
   Uninstall:      install.ps1 -Uninstall [-Check]     take the AI Helper out again (see "Uninstall" below); tools/uninstall.ps1 does it for every agent
 
@@ -12,10 +14,14 @@ What it does:
   2. merges hooks.template.json into <CodexDir>\hooks.json. The {{SCRIPT}} placeholder becomes the absolute path of the
      installed status script (forward slashes, so the command works whichever shell Codex uses on Windows), and
      {{POWERSHELL}} the command that runs it on this OS (Windows: powershell.exe, as the other agents; macOS/Linux: the
-     absolute path of pwsh, quoted for the shell: an agent started from Finder / the Dock has no Homebrew in its PATH). Hooks
+     absolute path of pwsh, quoted for the shell: an agent started from Finder / the Dock has no Homebrew in its PATH).
+     {{QUICKPOWERSHELL}} (Interrupt and SessionEnd, which Codex ends after 3 seconds) is pwsh.exe on a Windows that has
+     PowerShell 7, because it starts in about half the time; otherwise the same as {{POWERSHELL}}. Hooks
      whose command runs ai-helper-status-sync.ps1 or ai-helper-usage-sync.ps1 (from any folder) are replaced; every
      other hook, also one that shares a group with ours, and every other key of hooks.json is kept. A missing
      hooks.json is created. Hooks in config.toml ([hooks] tables) are never touched.
+     Ours are replaced WHERE THEY ARE: Codex files its trust by position (event, group, hook), so moving a group would
+     make it ask again, for ours and for the hooks of the tool that moved. New ones go after what is there.
   3. whatever it changes is first copied to <CodexDir>\backups\ai-helper-install-<time>\
 <CodexDir> is $env:CODEX_HOME when set, otherwise ~\.codex.
 Running it again when nothing differs changes nothing. An unreadable hooks.json is never touched. The usage-sync
@@ -28,15 +34,16 @@ Uninstall (-Uninstall): removes ONLY what the install added: the three files in 
   file is put back on a difference). An unreadable hooks.json stops it before anything is changed. config.toml is never touched
   (the trust that /hooks recorded there stays and does no harm). With -Check it only lists what it would remove: exit 0 =
   nothing of ours is installed, exit 3 = there is something to remove. Safe to run again.
-After installing, open Codex and run /hooks: review and trust the AI Helper hooks. Codex does not run a hook it has
-not been told to trust, and a changed hook has to be trusted again.
+After installing, restart Codex, then review and trust the AI Helper hooks (desktop app: Settings > Hooks; CLI: /hooks).
+Codex does not run a hook it has not been told to trust, and a changed hook has to be trusted again.
 Works on Windows PowerShell 5.1 (what a fresh Windows has, and what the Windows hook commands run) and on PowerShell 7 on
 Windows, macOS and Linux. Keep this file ASCII.
 #>
 param(
   [string]$CodexDir = $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) '.codex' }),
   [switch]$Check,
-  [switch]$Uninstall
+  [switch]$Uninstall,
+  [switch]$Detect
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,6 +64,25 @@ function Read-Text([string]$path) { ([IO.File]::ReadAllText($path)) -replace "`r
 # (Homebrew's /opt/homebrew/bin is not in it), so a bare pwsh would install fine and then no hook would ever start.
 $onWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or [bool]$IsWindows
 
+# Is there a Codex on this computer? The device installers ask (-Detect) whether their default includes it.
+# AI_HELPER_CODEX_DETECT=home looks at the folders only, so the sandbox tests do not see the programs of the real computer.
+function Find-Codex {
+  if ($env:CODEX_HOME) { return 'CODEX_HOME is set' }
+  if (Test-Path -LiteralPath $CodexDir -PathType Container) { return "$CodexDir exists" }
+  if ($env:AI_HELPER_CODEX_DETECT -eq 'home') { return $null }
+  if (Get-Command codex -CommandType Application, ExternalScript -ErrorAction SilentlyContinue) { return 'codex is on the PATH' }
+  if ($onWindows) {
+    # the desktop app of the Microsoft Store puts nothing on the PATH and, before its first start, has no ~/.codex
+    try { if (Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction Stop) { return 'the Microsoft Store app is installed' } } catch {}
+  }
+  return $null
+}
+if ($Detect) {
+  $found = Find-Codex
+  if ($found) { Write-Output $found; exit 0 }
+  exit 1
+}
+
 # macOS / Linux: where PowerShell 7 is. The PATH entry (a stable symlink) wins over the real, possibly versioned file
 # (snap and Homebrew move that on every upgrade); then the usual install places; last, the pwsh running this installer.
 function Get-PwshPath {
@@ -73,6 +99,13 @@ function ConvertTo-ShellWord([string]$s) { return "'" + $s.Replace("'", "'\''") 
 function ConvertTo-JsonText([string]$s) { return $s.Replace('\', '\\').Replace('"', '\"') }
 
 $powershell = if ($onWindows) { 'powershell.exe -NoProfile -ExecutionPolicy Bypass' } else { (ConvertTo-ShellWord (Get-PwshPath)) + ' -NoProfile' }
+# Codex ends the Interrupt and SessionEnd hooks after 3 seconds, the most it allows, and Windows PowerShell needs about
+# half of that only to start. PowerShell 7, where there is one, is about twice as quick. By name, not by path: the Store
+# version moves on every update.
+$quickPowershell = $powershell
+if ($onWindows -and (Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+  $quickPowershell = 'pwsh.exe -NoProfile -ExecutionPolicy Bypass'
+}
 
 function Backup([string]$path, [string]$relative) {
   if (-not (Test-Path $path)) { return }
@@ -95,6 +128,59 @@ function ConvertTo-ReadableJson($object) {
   $json = [regex]::Replace($json, '(?<!\\)\\u0026', '&')
   $json = [regex]::Replace($json, '(?<!\\)\\u003c', '<')
   [regex]::Replace($json, '(?<!\\)\\u003e', '>')
+}
+
+# -Check only: what Codex itself has recorded. Information for the reader, never part of the exit code.
+function Show-CodexState {
+  try {
+    if (-not (Test-Path -LiteralPath $hooksPath)) { return }
+    $json = (Get-Content -Raw -Encoding UTF8 $hooksPath) | ConvertFrom-Json
+    if (-not $json -or -not $json.hooks) { return }
+
+    # Codex records trust in config.toml as [hooks.state.'<hooks.json>:<event>:<group>:<hook>'] (seen in Codex, not in
+    # its documentation). Only that a record exists can be told: whether it fits today's definition needs Codex's hash.
+    $records = @{}                                            # keys compare without case, as Windows paths do
+    $configPath = Join-Path $CodexDir 'config.toml'
+    if (Test-Path -LiteralPath $configPath) {
+      foreach ($line in [IO.File]::ReadAllLines($configPath)) {
+        if ($line -match "^\s*\[hooks\.state\.'([^']*)'\]") { $records[$Matches[1].Replace('\', '/')] = $true }
+        elseif ($line -match '^\s*\[hooks\.state\."((?:\\.|[^"\\])*)"\]') { $records[($Matches[1] -replace '\\(.)', '$1').Replace('\', '/')] = $true }
+      }
+    }
+    $with = @(); $without = @()
+    foreach ($p in $json.hooks.PSObject.Properties) {
+      $eventKey = ($p.Name -creplace '(?<!^)([A-Z])', '_$1').ToLowerInvariant()
+      $g = 0
+      foreach ($group in @($p.Value)) {
+        $h = 0
+        foreach ($hook in @($group.hooks)) {
+          if (Test-OwnedHook $hook) {
+            $key = ('{0}:{1}:{2}:{3}' -f $hooksPath, $eventKey, $g, $h).Replace('\', '/')
+            if ($records.ContainsKey($key)) { $with += $p.Name } else { $without += $p.Name }
+          }
+          $h++
+        }
+        $g++
+      }
+    }
+    $total = $with.Count + $without.Count
+    if ($total -gt 0) {
+      Write-Host "trust:   $($with.Count) of $total AI Helper hooks have a trust record in config.toml (a record does not show it is current or enabled; only Codex can tell)"
+      if ($without.Count -gt 0) { Write-Host "trust:   no record for $($without -join ', '): review them in Codex (Settings > Hooks, or /hooks in the CLI)" }
+    }
+
+    # the last run of a Codex hook, from the log the status script writes
+    $logRoot = if ($onWindows) { $env:TEMP } else { Join-Path $(if ($env:HOME) { $env:HOME } else { [Environment]::GetFolderPath('UserProfile') }) '.ai-helper/state' }
+    $log = Join-Path (Join-Path $logRoot 'ai-helper-status-hooks') 'hook.log'
+    $last = $null
+    foreach ($file in $log, "$log.1") {             # hook.log.1: what the log held before it grew over 100 KB
+      if (-not $last -and (Test-Path -LiteralPath $file)) { $last = Get-Content -LiteralPath $file | Where-Object { $_ -match ' \[codex\] ' } | Select-Object -Last 1 }
+    }
+    if ($last) { Write-Host ('last:    ' + ($last -replace ' cwd=.*$', '')) }
+    else { Write-Host "last:    no [codex] line in $log" }
+  } catch {
+    Write-Host "Could not read what Codex recorded: $($_.Exception.Message)"
+  }
 }
 
 # ---- uninstall: take out what this installer put in, nothing else -----------------------------------------------
@@ -183,7 +269,7 @@ foreach ($m in $map) {
 
 # ---- 2. hooks.json -------------------------------------------------------------------------------------------
 $statusScript = (Join-Path $scriptDir 'ai-helper-status-sync.ps1') -replace '\\', '/'
-$templateText = (Get-Content -Raw -Encoding UTF8 $templatePath).Replace('{{POWERSHELL}}', (ConvertTo-JsonText $powershell)).Replace('{{SCRIPT}}', $statusScript)
+$templateText = (Get-Content -Raw -Encoding UTF8 $templatePath).Replace('{{POWERSHELL}}', (ConvertTo-JsonText $powershell)).Replace('{{QUICKPOWERSHELL}}', (ConvertTo-JsonText $quickPowershell)).Replace('{{SCRIPT}}', $statusScript)
 $snippet = $templateText | ConvertFrom-Json
 if (-not $snippet.hooks) { throw 'hooks.template.json has no "hooks" block' }
 
@@ -203,17 +289,35 @@ if ($createFile) {
     $merged | Add-Member -Force -NotePropertyName hooks -NotePropertyValue (New-Object psobject)
   }
 
-  # replace our hooks (an event keeps its position), keep everything that is not ours: a group that holds only our
-  # hooks goes, in a group that also holds someone else's hook only ours is taken out
+  # replace our hooks where they are, keep everything that is not ours. Codex trusts a hook by its position, so nothing
+  # may move: a group of ours is swapped for the template's; in a group shared with someone else's hook ours is swapped
+  # inside the group (when the matcher is the template's, else it is taken out and ours gets its own group at the end).
+  # Surplus copies of ours are dropped; what is new goes after what is there.
   foreach ($name in @($merged.hooks.PSObject.Properties | ForEach-Object { $_.Name })) {
+    $new = @()
+    if ($snippet.hooks.PSObject.Properties[$name]) { $new = @($snippet.hooks.$name) }
+    $next = 0                                                  # the next group of the template to place
     $kept = @()
     foreach ($g in @($merged.hooks.$name)) {
       if (-not (Test-Owned $g)) { $kept += $g; continue }
       $rest = @(@($g.hooks) | Where-Object { -not (Test-OwnedHook $_) })
-      if ($rest.Count -gt 0) { $g.hooks = [object[]]$rest; $kept += $g }
+      if ($rest.Count -eq 0) {
+        if ($next -lt $new.Count) { $kept += $new[$next]; $next++ }
+        continue
+      }
+      if ($next -lt $new.Count -and [string]$g.matcher -ceq [string]$new[$next].matcher) {
+        $inside = @(); $placed = $false
+        foreach ($h in @($g.hooks)) {
+          if (-not (Test-OwnedHook $h)) { $inside += $h }
+          elseif (-not $placed) { $inside += @($new[$next].hooks); $placed = $true }
+        }
+        $g.hooks = [object[]]$inside
+        $next++
+      } else { $g.hooks = [object[]]$rest }
+      $kept += $g
     }
-    if ($snippet.hooks.PSObject.Properties[$name]) { $merged.hooks.$name = [object[]]($kept + @($snippet.hooks.$name)) }
-    elseif ($kept.Count -eq 0) { $merged.hooks.PSObject.Properties.Remove($name) }
+    while ($next -lt $new.Count) { $kept += $new[$next]; $next++ }
+    if ($kept.Count -eq 0) { $merged.hooks.PSObject.Properties.Remove($name) }
     else { $merged.hooks.$name = [object[]]$kept }
   }
   foreach ($p in $snippet.hooks.PSObject.Properties) {
@@ -229,8 +333,8 @@ if ($createFile) {
 }
 
 # ---- report / apply ------------------------------------------------------------------------------------------
-if ($todo.Count -eq 0) { Write-Host "Already in sync: $CodexDir"; exit 0 }
-if ($Check) { $todo | ForEach-Object { Write-Host "differs: $_" }; exit 1 }
+if ($todo.Count -eq 0) { Write-Host "Already in sync: $CodexDir"; if ($Check) { Show-CodexState }; exit 0 }
+if ($Check) { $todo | ForEach-Object { Write-Host "differs: $_" }; Show-CodexState; exit 1 }
 
 foreach ($m in $copy) { Backup (Join-Path $scriptDir $m.name) "hooks/ai-helper/$($m.name)" }
 if ($hooksText) { Backup $hooksPath 'hooks.json' }
@@ -259,6 +363,11 @@ if ($hooksText) {
 
 $todo | ForEach-Object { Write-Host "done: $_" }
 if (Test-Path $backupDir) { Write-Host "previous versions: $backupDir" }
-Write-Host 'Next: start Codex and run /hooks, then review and trust the AI Helper hooks (a changed hook must be trusted again).'
-Write-Host 'Restart Codex sessions: hooks are read when a session starts.'
+if ($hooksText) {
+  Write-Host 'Next: quit Codex completely and start it again, then review and trust the AI Helper hooks (Codex does not run them before that):'
+  Write-Host '  desktop app: Settings > Hooks, or "Review hooks" in the composer'
+  Write-Host '  Codex CLI:   /hooks'
+} else {
+  Write-Host 'hooks.json did not change. Restart Codex sessions: hooks are read when a session starts.'
+}
 exit 0
