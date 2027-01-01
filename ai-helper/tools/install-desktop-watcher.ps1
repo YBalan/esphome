@@ -28,7 +28,10 @@ $files = $name, 'ai-helper-buttons-mac.swift', 'ai-helper-buttons-linux.py', 'RE
 $label = "com.ai-helper.$folder"
 if ($onWindows) {
   $script = $script.Replace('/', '\')
-  $autostart = Join-Path ([Environment]::GetFolderPath('Startup')) "AI Helper $title watcher.lnk"
+  $startup = [Environment]::GetFolderPath('Startup')
+  # '' when USERPROFILE points elsewhere (the sandbox tests): the folder below that profile then, not an error
+  if (-not $startup) { $startup = Join-Path $userHome 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup' }
+  $autostart = Join-Path $startup "AI Helper $title watcher.lnk"
 } elseif ($IsMacOS) {
   $autostart = Join-Path $userHome "Library/LaunchAgents/$label.plist"
 } else {

@@ -67,9 +67,12 @@ function Write-HookLog($message) {
     $log = Join-Path (Join-Path (Get-HookTempDir) "ai-helper-status-hooks") "hook.log"
     New-Item -ItemType Directory -Path (Split-Path -Parent $log) -Force | Out-Null
     if ((Test-Path $log) -and (Get-Item $log).Length -gt 100KB) { Set-Content -Path $log -Value "" }
-    # Only a guess for the tag: Codex runs its own installed copy (under a .codex folder), Devin sets DEVIN_PROJECT_DIR
-    # and also runs Claude hooks it finds in ~/.claude, Claude Code sets CLAUDE_PROJECT_DIR/CLAUDECODE.
-    $agent = if ($PSScriptRoot -match '[\\/]\.codex[\\/]') { "codex" }
+    # Only a guess for the tag: Codex runs its own installed copy (<CODEX_HOME>/hooks/ai-helper, whatever CODEX_HOME is
+    # called: the hooks.json next to "hooks" names this script), Devin sets DEVIN_PROJECT_DIR and also runs Claude hooks
+    # it finds in ~/.claude, Claude Code sets CLAUDE_PROJECT_DIR/CLAUDECODE.
+    $codexHooks = [IO.Path]::Combine($PSScriptRoot, "..", "..", "hooks.json")   # never throws, however shallow the folder
+    $agent = if (($PSScriptRoot -match '[\\/]\.codex[\\/]') -or ((Test-Path -LiteralPath $codexHooks) -and
+                 (Select-String -LiteralPath $codexHooks -SimpleMatch "ai-helper-status-sync.ps1" -Quiet))) { "codex" }
              elseif ($env:DEVIN_PROJECT_DIR) { "devin" }
              elseif ($env:CLAUDE_PROJECT_DIR -or $env:CLAUDECODE) { "claude" }
              else { "other" }

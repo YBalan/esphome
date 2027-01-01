@@ -50,7 +50,7 @@ Copilot hook has both commands.
 | Claude Code | `settings-hooks.json` -> `~/.claude/settings.json` (`claude-hooks/install.ps1`) | `powershell.exe ... -Command '...'` | `'<abs path>/pwsh' -NoProfile -Command '...'` |
 | Devin (CLI, Desktop) | reads the same `~/.claude/settings.json`; `DEVIN_PROJECT_DIR` marks it | same as Claude | same as Claude |
 | GitHub Copilot | `ai-helper.json` -> `~/.copilot/hooks/` (`copilot-hooks/install.ps1`) | its `powershell` field | its `bash` field (`'<abs path>/pwsh' -NoProfile -File ...`) |
-| OpenAI Codex (CLI, ChatGPT desktop app) | `hooks.template.json` -> `~/.codex/hooks.json` (`codex-hooks/install.ps1`) | `powershell.exe ... -File "<script>"` | `'<abs path>/pwsh' -NoProfile -File "<script>"` |
+| OpenAI Codex (desktop app, CLI) | `hooks.template.json` -> `~/.codex/hooks.json` (`codex-hooks/install.ps1`) | `powershell.exe ... -File "<script>"` | `'<abs path>/pwsh' -NoProfile -File "<script>"` |
 
 **Why the absolute path of `pwsh` (macOS / Linux).** An agent started from Finder, the Dock or a desktop launcher does not
 inherit the PATH of your shell: Homebrew's `/opt/homebrew/bin` (and often `/usr/local/bin`) is not in it. The `.command`
@@ -65,7 +65,7 @@ move or reinstall PowerShell elsewhere, run the installer again (`install.ps1 -C
 Events that all four have: session start (`idle`), prompt and tool use (`reasoning`), stop (`classify-stop`), session end (`idle`).
 The rest is deliberate: the question/plan tools and the Devin permission events only exist in the Claude format, Copilot has
 `Notification` but no `PreToolUse`/`PermissionRequest` (fail-closed there), Codex has `PermissionRequest` and `Interrupt` but no
-question event. Run live on a real Devin (Windows, USB semaphore, see [Devin](../../README.md#devin)); not run on a real Codex, Mac or Linux box yet; Windows is the tested platform. What is tested for
+question event. Run live on a real Devin (Windows, USB semaphore, see [Devin](../../README.md#devin)); Codex: run live with the Windows desktop app ([its README](../codex-hooks/README.md)). Not run on a real Mac or Linux box yet; Windows is the tested platform. What is tested for
 macOS and Linux: `tools/test-unix-hooks.ps1` (VS Code task **AI Helper: test Unix install + hooks in Docker**) installs the zip in an
 Ubuntu container as a normal user, runs every installed hook command with the empty environment of an app started from Finder, and
 drives the USB transport against a fake semaphore on a pseudo-terminal.
@@ -95,7 +95,7 @@ implementation), so every rule below about the script applies there too. Copilot
 Other agents run these scripts too: [Copilot](../copilot-hooks/README.md) and [Codex](../codex-hooks/README.md) have
 their own installers that copy them, and **Devin** (CLI/Desktop) reads `~/.claude/settings.json` by default, so these
 hooks fire in Devin sessions too (see [Devin](../../README.md#devin); tested live on a real Windows PC). The `[claude]`, `[codex]`,
-`[devin]` or `[other]` tag in `hook.log` is a guess: the installed folder (`.codex`), `DEVIN_PROJECT_DIR`,
+`[devin]` or `[other]` tag in `hook.log` is a guess: the installed folder (`.codex`, or one whose `hooks.json` runs the script), `DEVIN_PROJECT_DIR`,
 `CLAUDE_PROJECT_DIR`/`CLAUDECODE`.
 
 Event mapping in `~/.claude/settings.json`:

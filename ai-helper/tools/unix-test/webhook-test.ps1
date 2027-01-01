@@ -12,7 +12,8 @@
 # installed hook script sends to that address, uninstall removes what install-webhook wrote); 2 the order in which the
 # hooks find the address (default, file, environment, junk is ignored); 3 a wrong address, a web server that is not the
 # semaphore, nothing there: nothing is changed, -NoTest installs anyway; 4 no console and no -Address; 5 -Transport both;
-# 6 a transport you chose yourself stays when uninstalling. Keep this file ASCII (Windows PowerShell 5.1 reads a file without a BOM as ANSI).
+# 6 a transport you chose yourself stays when uninstalling; 7 Codex is part of the default only where there is a Codex.
+# AI_HELPER_CODEX_DETECT=home keeps the Codex of the real computer (Store app, PATH) out of the sandboxes. Keep this file ASCII (Windows PowerShell 5.1 reads a file without a BOM as ANSI).
 param(
   [Parameter(Mandatory = $true)][string]$Tools,
   [string]$SandboxRoot,
@@ -65,7 +66,7 @@ function Get-Fingerprint {
 }
 $fingerprintBefore = Get-Fingerprint
 
-$envNames = 'USERPROFILE', 'HOME', 'TEMP', 'TMP', 'TMPDIR', 'LOCALAPPDATA', 'COPILOT_HOME', 'CODEX_HOME', 'AI_HELPER_TRANSPORT', 'AI_HELPER_USB_SERIAL', 'AI_HELPER_MQTT_CONFIG', 'AI_HELPER_WEBHOOK_HOST'
+$envNames = 'USERPROFILE', 'HOME', 'TEMP', 'TMP', 'TMPDIR', 'LOCALAPPDATA', 'COPILOT_HOME', 'CODEX_HOME', 'AI_HELPER_TRANSPORT', 'AI_HELPER_USB_SERIAL', 'AI_HELPER_MQTT_CONFIG', 'AI_HELPER_WEBHOOK_HOST', 'AI_HELPER_CODEX_DETECT'
 $savedEnv = @{}
 foreach ($n in $envNames) { $savedEnv[$n] = [Environment]::GetEnvironmentVariable($n) }
 
@@ -75,6 +76,7 @@ function Enter-Sandbox([string]$name) {
   $env:USERPROFILE = $sb; $env:HOME = $sb
   $env:TEMP = Join-Path $sb 'tmp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
   $env:LOCALAPPDATA = Join-Path $sb 'local'
+  $env:AI_HELPER_CODEX_DETECT = 'home'
   foreach ($n in 'COPILOT_HOME', 'CODEX_HOME', 'AI_HELPER_TRANSPORT', 'AI_HELPER_USB_SERIAL', 'AI_HELPER_MQTT_CONFIG', 'AI_HELPER_WEBHOOK_HOST') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
   Write-Host ''
   Write-Host "=== $name  ($sb)"
@@ -204,7 +206,7 @@ try {
   Check '~/.ai-helper/webhook holds the address' ((Get-FirstLine (Join-Path $sb '.ai-helper/webhook')) -ceq $addr) (Get-FirstLine (Join-Path $sb '.ai-helper/webhook'))
   Check 'the http transport is selected' ((Get-StoredTransport $sb) -ceq 'http') (Get-StoredTransport $sb)
   Check 'the Claude and Copilot hooks are installed' ((Test-Path (Join-Path $sb '.claude/hooks/ai-helper/ai-helper-status-sync.ps1')) -and (Test-Path (Join-Path $sb '.copilot/hooks/ai-helper.json'))) ''
-  Check 'no Codex hooks (not in the default)' (-not (Test-Path (Join-Path $sb '.codex'))) ''
+  Check 'no Codex hooks on a computer without Codex' (-not (Test-Path (Join-Path $sb '.codex'))) ''
   Check 'the hooks find the address through the helper' ((Get-ResolvedHost) -ceq $addr) (Get-ResolvedHost)
 
   # the installed hook, run the way an agent does it, sends to that address
@@ -307,6 +309,31 @@ try {
   $r = Invoke-Script (Join-Path $Tools 'claude-hooks/install.ps1')
   $u = Invoke-Uninstall @('-Yes')
   Check 'without install-webhook, a transport http is your own: uninstall leaves it' (($u.Rc -eq 0) -and ((Get-StoredTransport $sb) -ceq 'http')) $u.Out
+  Set-TestVar $null
+
+  # ---- 7. Codex is in the default where there is a Codex ---------------------------------------------------------------------
+  $sb = Enter-Sandbox 's7-codex-found'
+  New-Item -ItemType Directory -Force -Path (Join-Path $sb '.codex') | Out-Null
+  $codexHooks = Join-Path $sb '.codex/hooks.json'
+  $r = Invoke-Install @('-NoTest', '-Address', '192.168.1.50')
+  Check 'default agents with ~/.codex there: the Codex hooks are installed too' (($r.Rc -eq 0) -and (Test-Path $codexHooks) -and ($r.Out -match 'Codex found') -and ($r.Out -match 'trust the AI Helper hooks')) $r.Out
+  [void](Invoke-Uninstall @('-Yes')); Set-TestVar $null
+
+  $sb = Enter-Sandbox 's7b-codex-found-list-given'
+  New-Item -ItemType Directory -Force -Path (Join-Path $sb '.codex') | Out-Null
+  $r = Invoke-Install @('claude', '-NoTest', '-Address', '192.168.1.50')
+  Check 'a list you give stays as it is: no Codex hooks' (($r.Rc -eq 0) -and (-not (Test-Path (Join-Path $sb '.codex/hooks.json'))) -and ($r.Out -notmatch 'Codex found')) $r.Out
+  $r = Invoke-Install @('all', '-NoTest', '-Address', '192.168.1.50')
+  Check '"all" includes the Codex that is there' (($r.Rc -eq 0) -and (Test-Path (Join-Path $sb '.codex/hooks.json'))) $r.Out
+  [void](Invoke-Uninstall @('-Yes')); Set-TestVar $null
+
+  $sb = Enter-Sandbox 's7c-codex-broken'
+  New-Item -ItemType Directory -Force -Path (Join-Path $sb '.codex') | Out-Null
+  [IO.File]::WriteAllText((Join-Path $sb '.codex/hooks.json'), '{ not json', $utf8NoBom)
+  $r = Invoke-Install @('-NoTest', '-Address', '192.168.1.50')
+  Check 'an unreadable Codex hooks.json does not stop the rest of a default install' (($r.Rc -eq 0) -and ($r.Out -match 'Codex hooks were NOT installed') -and ((Get-FirstLine (Join-Path $sb '.ai-helper/webhook')) -ceq '192.168.1.50') -and ((Get-FirstLine (Join-Path $sb '.codex/hooks.json')) -ceq '{ not json')) $r.Out
+  $r = Invoke-Install @('codex', '-NoTest', '-Address', '192.168.1.50')
+  Check 'asked for by name, the same problem fails the install' ($r.Rc -eq 1) $r.Out
   Set-TestVar $null
 }
 finally {
