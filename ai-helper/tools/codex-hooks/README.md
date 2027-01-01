@@ -10,9 +10,9 @@ there. **Installing does not need the Codex CLI.**
 > **Status.** Tried on Windows with the Codex desktop app from the Microsoft Store and the WiFi semaphore: `idle`,
 > `reasoning` and `done` arrived. In that test the hooks were trusted with `/hooks` in the CLI that comes with the app.
 > Seen there too: Codex's own log showed `Interrupt` and `SessionEnd` being cut off at their 3 second limit with Windows
-> PowerShell, and the app running hidden threads after each answer (both handled now, see
-> [Several conversations](#several-conversations), not yet confirmed in the app). Not seen yet: an approval
-> (`allow_action`). Not tried: reviewing the hooks in the app's settings, macOS, Linux.
+> PowerShell, and the app running hidden threads after each answer. Both are handled now, and the hidden threads were seen
+> to be ignored in the app (see [Several conversations](#several-conversations)). Not seen yet: an approval that you give
+> yourself (`allow_action`). Not tried: macOS, Linux.
 
 ## Quick start (desktop app)
 
@@ -107,6 +107,7 @@ To test the semaphore **without** Codex use [`set-idle`](../set-idle.ps1) (and f
 | `[codex]` lines, but `device unreachable` | The hooks work. Check the semaphore: power, network or COM port, address (`install-webhook` again). |
 | The light stays on Reasoning | Look at `device=` and `sessions=` in the last lines: another conversation (also of another agent) may still count as working, see [Several conversations](#several-conversations). `set-idle` forgets them all. |
 | Codex reports a failed `Interrupt` / `SessionEnd` hook | The 3 second limit. Install PowerShell 7 and run the installer again; `proc=` in the log is how long the hook took. |
+| Windows: every hook fails since you removed PowerShell 7 | The commands still start `pwsh.exe`: run the installer again and trust the hooks again. |
 | Every line is `reason=hidden_codex_thread`, also for your own prompts | Your Codex sends no `transcript_path`: set the user variable `AI_HELPER_CODEX_EPHEMERAL=show` and restart Codex. |
 | `-Check`: no trust record | Review the hooks in Codex. |
 | Codex asks to review them again after an update | The hook definition changed; that is how Codex works. |
@@ -129,7 +130,7 @@ then type `/hooks` inside the CLI. Without `--no-daemon` it answered "This CLI h
 |---|---|---|
 | `SessionStart` (matcher `startup\|resume\|clear\|fork`, not `compact`) | `idle` | `Idle` |
 | `UserPromptSubmit`, `PostToolUse` | `reasoning` | `Reasoning` |
-| `PermissionRequest` (Codex is about to ask for approval) | `allow_action` | `Allow Action` |
+| `PermissionRequest` (Codex wants an approval) | `allow_action` | `Allow Action`; `Reasoning` when a reviewer agent decides it ([below](#several-conversations)) |
 | `Stop` | `classify-stop` | `Done`, or `Allow Action` / `Need User Action` when the closing paragraph of `last_assistant_message` asks the user for something (the words it looks for are English) |
 | `Interrupt` (you interrupted a turn) | `idle` | `Idle` (Claude Code has no such event: Ctrl+C there leaves the light on Reasoning) |
 | `SessionEnd` | `idle` | `Idle` |
@@ -148,6 +149,13 @@ Codex specifics:
   `UserPromptSubmit`, `Interrupt`, no `Stop`. They are not saved to disk, and Codex then sends `transcript_path: null`
   (checked with Codex 0.180.0-alpha.5.1: saved and resumed threads send the path, `codex exec --ephemeral` sends null).
   So every Codex event without a transcript is ignored. `AI_HELPER_CODEX_EPHEMERAL=show` counts them again.
+- **Auto review: nobody is asked, so no `Allow Action`.** With approvals set to have a reviewer agent decide
+  (`approvals_reviewer = auto_review`), `PermissionRequest` runs all the same, and its payload does not say so. The script
+  reads the turn's setting from the transcript (the last `approvals_reviewer` in the file) and shows `Reasoning`
+  (`reason=auto_review` in the log). The transcript's format is not documented: if it cannot be read that way, the light
+  shows `Allow Action` as before.
+- Codex has no event for "you approved it": after your own approval the light stays on `Allow Action` until the command
+  has finished (`PostToolUse`).
 - **`turn_id`** tells a late `PostToolUse` of a finished or interrupted turn from a new request.
 - Codex runs no hook for a question it asks you in the middle of a turn.
 
@@ -157,15 +165,16 @@ script only knows how to read Claude's and Copilot's).
 ## How the hook commands look
 
 ```
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:/Users/<you>/.codex/hooks/ai-helper/ai-helper-status-sync.ps1" -Mode idle    (Windows)
+pwsh.exe -NoProfile -ExecutionPolicy Bypass -File "C:/Users/<you>/.codex/hooks/ai-helper/ai-helper-status-sync.ps1" -Mode idle          (Windows)
 '/opt/homebrew/bin/pwsh' -NoProfile -File "/Users/<you>/.codex/hooks/ai-helper/ai-helper-status-sync.ps1" -Mode idle                      (macOS / Linux)
 ```
 
-`Interrupt` and `SessionEnd` start `pwsh.exe` instead when Windows has PowerShell 7 (see the timeouts below); if you
-remove PowerShell 7, run the installer again.
+On Windows every hook starts `pwsh.exe` when PowerShell 7 is installed (it starts in about half the time, see the timeouts
+below), else `powershell.exe`. The installer decides, so run it again after you add or remove PowerShell 7; the commands
+change then, and Codex asks you to trust the hooks again.
 
-`hooks.template.json` has `{{POWERSHELL}} -File "{{SCRIPT}}" -Mode ...` (`{{QUICKPOWERSHELL}}` for those two); the installer fills in the shell of the OS it runs on,
-the same way the Claude installer does. On macOS / Linux that is the **absolute path** of PowerShell 7 (the one on the PATH,
+`hooks.template.json` has `{{POWERSHELL}} -File "{{SCRIPT}}" -Mode ...`; the installer fills in the shell of the OS it runs
+on. On macOS / Linux that is the **absolute path** of PowerShell 7 (the one on the PATH,
 else the usual install places, else the pwsh running the installer), quoted for the shell: a desktop app started from Finder
 or the Dock does not get Homebrew's folder in its PATH, so a bare `pwsh` would never start. If you move PowerShell, run the
 installer again.

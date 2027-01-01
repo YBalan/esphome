@@ -50,7 +50,7 @@ Copilot hook has both commands.
 | Claude Code | `settings-hooks.json` -> `~/.claude/settings.json` (`claude-hooks/install.ps1`) | `powershell.exe ... -Command '...'` | `'<abs path>/pwsh' -NoProfile -Command '...'` |
 | Devin (CLI, Desktop) | reads the same `~/.claude/settings.json`; `DEVIN_PROJECT_DIR` marks it | same as Claude | same as Claude |
 | GitHub Copilot | `ai-helper.json` -> `~/.copilot/hooks/` (`copilot-hooks/install.ps1`) | its `powershell` field | its `bash` field (`'<abs path>/pwsh' -NoProfile -File ...`) |
-| OpenAI Codex (desktop app, CLI) | `hooks.template.json` -> `~/.codex/hooks.json` (`codex-hooks/install.ps1`) | `powershell.exe ... -File "<script>"` | `'<abs path>/pwsh' -NoProfile -File "<script>"` |
+| OpenAI Codex (desktop app, CLI) | `hooks.template.json` -> `~/.codex/hooks.json` (`codex-hooks/install.ps1`) | `pwsh.exe ... -File "<script>"` (`powershell.exe` without PowerShell 7) | `'<abs path>/pwsh' -NoProfile -File "<script>"` |
 
 **Why the absolute path of `pwsh` (macOS / Linux).** An agent started from Finder, the Dock or a desktop launcher does not
 inherit the PATH of your shell: Homebrew's `/opt/homebrew/bin` (and often `/usr/local/bin`) is not in it. The `.command`
@@ -170,7 +170,7 @@ Rules for editing the hook commands in `~/.claude/settings.json`:
   payload. This is belt and braces: the script falls back to reading stdin itself when `-PayloadJson` is
   empty.
 - **Keep the scripts compatible with Windows PowerShell 5.1 AND PowerShell 7.** The Windows hook commands call
-  `powershell.exe`; do not use PowerShell 7-only parameters such as `ConvertFrom-Json -Depth` or `?:`/`??`. Do not use
+  `powershell.exe` (Codex: `pwsh.exe` where there is one); do not use PowerShell 7-only parameters such as `ConvertFrom-Json -Depth` or `?:`/`??`. Do not use
   `%TEMP%`/`USERPROFILE` or `\` in paths unguarded: use the helpers (`Get-AiHelperTempDir`, `Get-AiHelperHome`) and nested `Join-Path`. On 5.1 that
   throws, the script's `catch` turns it into a null payload, and every payload-based decision silently
   breaks (every filter fails closed and `classify-stop` always says `done`). This script did exactly that
