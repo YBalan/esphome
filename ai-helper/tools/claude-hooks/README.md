@@ -135,11 +135,19 @@ exits without touching the device status when it does not match:
 - A payload that is missing or unparsable is ignored too (fail closed: no status change, exit 0).
 
 `classify-stop` (the `Stop` hook) looks only at the **closing paragraph** of the last assistant message
-(`Get-LastParagraph`) for its keyword lists: `allow_action` for "should I", "permission", "confirm", ...,
-`need_user_action` for "please run", "need you to", ..., otherwise `done`. A message that merely mentions those
-words earlier on, or quotes them, is `done`. Before this rule a message that described the classifier itself
-("Should I proceed?" in a test table, the word "permission") lit the red LED and sounded the buzzer.
-The trade-off: a question that is followed by a closing paragraph without any keyword is read as `done`.
+(`Get-LastParagraph`), one sentence or list item at a time (`Get-MessageStatus`, English words). A sentence counts
+only when it **asks** for something:
+
+| Result | A question (ends with `?`) with | or a request such as |
+| ------ | ------------------------------- | -------------------- |
+| `allow_action` | "should I", "want me to", "proceed", "approve", "permission", "confirm", ... | "please confirm", "type yes to confirm", "I need your approval", "waiting for your go-ahead", "you need to approve" |
+| `need_user_action` | "can you run / check / flash / ...", "turn on" | "please run", "need you to", "a manual step", "turn on the device" |
+
+Otherwise it is `done`. A statement that only contains such a word ("there's nothing to approve"), a negated
+request ("nothing you need to do"), and quoted text or `code` do not count. Before these rules a message that
+described the classifier itself lit the red LED and sounded the buzzer. The trade-offs: a question with none of the
+words ("Which one?") is read as `done`, and so is a question that is followed by a closing paragraph which asks
+nothing. The cases are in `../unix-test/session-test.ps1`.
 
 **`Stop` is not always the end of the task.** When tests or a build run in the background, the agent ends its
 turn, waits, and is woken again when they finish. So a `done` result becomes `reasoning` while such work is still

@@ -390,23 +390,58 @@ function Get-LastParagraph([string]$text) {
   return [string]$paragraphs[$paragraphs.Count - 1]
 }
 
+# "nothing you need to do", "no manual step is required": the same words, but nothing is asked
+function Test-Asked([string]$sentence, [string]$pattern) {
+  foreach ($match in [regex]::Matches($sentence, $pattern)) {
+    $clause = ($sentence.Substring(0, $match.Index) -split '[,;:()\u2013\u2014]| but ')[-1]
+    if ($clause -notmatch "\b(nothing|nobody|no one|none|no|not|never|without)\b|n't\b") { return $true }
+  }
+  return $false
+}
+
+# Within that paragraph a word counts only in a sentence that asks for something: a question, or a request
+# ("please confirm", "I need your approval"). "There's nothing to approve" is neither.
 function Get-MessageStatus($payload) {
-  $text = (Get-LastParagraph (Get-TextFromPayload $payload)).ToLowerInvariant()
+  $text = (Get-LastParagraph (Get-TextFromPayload $payload)).ToLowerInvariant().Replace([string][char]0x2019, "'")
   if ([string]::IsNullOrWhiteSpace($text)) {
     return "done"
   }
 
-  $allowPattern = "\b(allow|approve|permission|confirm|should i|may i|can i proceed|do you want me to|want me to proceed)\b"
-  if ($text -match $allowPattern) {
-    return "allow_action"
+  # quoted text and code are mentioned, not asked
+  $text = $text -replace '`[^`\r\n]*`|"[^"\r\n]*"|\u201c[^\u201d\r\n]*\u201d', ' '
+  # a line that merely wraps belongs to the line before it; then one sentence or list item each
+  $text = $text -replace '\r?\n(?![ \t]*(?:[-*+>|#]|\d+[.)])[ \t])', ' '
+  $sentences = $text -split '\r?\n|(?<=[.!?][*_)\]]{0,3})(?<![a-z]\.[a-z]\.)[ \t]+'
+
+  $start = '^[ \t]*(?:(?:[-*+>]|\d+[.)])[ \t]+)?[*_ \t]*(?:(?:then|now|just|first|next),? )?'    # also after a list marker
+  $clauseStart = "(?:$start|[,;:] +(?:(?:then|now|just),? )?)"
+  $needVerbs = "run|check|flash|verify|provide|send|look|test|press|click|type|confirm|enter|turn on|connect"
+
+  $allowQuestion = "\b(allow|approve|approval|permission|confirm|confirmation|proceed|should i|shall i|may i|(?:do you )?want me to|would you like me to)\b"
+  $allowRequest = @("\bplease (?:allow|approve|confirm)\b",
+    "$start(?:approve|confirm|allow (?:the|this|it|me))\b",
+    "$start(?:reply|type|press|click|say)\b.*\b(?:allow|approve|confirm)\b",
+    "$start(?:should i|shall i|may i|(?:do you )?want me to|would you like me to)\b") -join "|"
+  $allowUnlessNegated = @("\b(?:i|we) (?:still )?need (?:your )?(?:permission|approval|confirmation)\b",
+    "\b(?:needs?|requires?|awaiting|waiting (?:for|on)) your (?:permission|approval|confirmation|ok|okay|go-ahead)\b",
+    "\b(?:once|after|if) you (?:allow|approve|confirm)\b",
+    "\b(?:you(?:'ll| will)? (?:need|have) to|needs? you to) (?:allow|approve|confirm)\b") -join "|"
+  $needQuestion = "\b(?:enter|turn on|connect the device)\b|\b(?:can|could|would|will) you (?:please )?(?:$needVerbs)\b"
+  $needRequest = "\bplease (?:$needVerbs)\b|$clauseStart(?:enter|turn on|connect the device)\b"
+  $needUnlessNegated = "\b(?:need you to|you need to|manual step|required from you|waiting for you)\b"
+
+  $status = "done"
+  foreach ($sentence in $sentences) {
+    $question = $sentence -match '\?[*_)\] \t]*$'
+    if (($question -and $sentence -match $allowQuestion) -or $sentence -match $allowRequest -or (Test-Asked $sentence $allowUnlessNegated)) {
+      return "allow_action"
+    }
+    if (($question -and $sentence -match $needQuestion) -or $sentence -match $needRequest -or (Test-Asked $sentence $needUnlessNegated)) {
+      $status = "need_user_action"
+    }
   }
 
-  $needActionPattern = "\b(need you to|you need to|please (run|check|flash|verify|provide|send|look|test|press|click|type|confirm)|manual step|required from you|waiting for you|enter |turn on|connect the device)\b"
-  if ($text -match $needActionPattern) {
-    return "need_user_action"
-  }
-
-  return "done"
+  return $status
 }
 
 # A command that never ends by itself (a log tail, a server) is nothing the agent waits for; counting it
