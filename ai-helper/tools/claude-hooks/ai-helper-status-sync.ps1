@@ -88,20 +88,25 @@ function Get-StateFile {
   return [IO.Path]::Combine((Get-StateDir), "ai-helper-status.txt")
 }
 
-# Only a guess, for the log tag and to keep the conversations of different agents apart: Codex runs its own installed
-# copy (<CODEX_HOME>/hooks/ai-helper, whatever CODEX_HOME is called: the hooks.json next to "hooks" names this script),
-# Devin sets DEVIN_PROJECT_DIR and also runs Claude hooks it finds in ~/.claude, Claude Code sets
-# CLAUDE_PROJECT_DIR/CLAUDECODE.
+# Only a guess, for the log tag and to keep the conversations of different agents apart: Codex and Copilot run their own
+# installed copy (<CODEX_HOME>/hooks/ai-helper and <COPILOT_HOME>/hooks/ai-helper, whatever the home is called: the
+# hooks.json next to "hooks", or hooks/ai-helper.json, names this script). The copy counts before the environment, which
+# does not tell them apart: Copilot in VS Code sets the Claude variables too. Devin sets DEVIN_PROJECT_DIR and also runs
+# Claude hooks it finds in ~/.claude, Claude Code sets CLAUDE_PROJECT_DIR/CLAUDECODE.
 function Get-AgentName {
   if ($script:AgentName) { return $script:AgentName }
   $codex = $PSScriptRoot -match '[\\/]\.codex[\\/]'
+  $copilot = $false
   if (-not $codex) {
     try {
       $codexHooks = [IO.Path]::Combine($PSScriptRoot, "..", "..", "hooks.json")   # never throws, however shallow the folder
       $codex = [IO.File]::Exists($codexHooks) -and [IO.File]::ReadAllText($codexHooks).Contains("ai-helper-status-sync.ps1")
+      $copilotHooks = [IO.Path]::Combine($PSScriptRoot, "..", "ai-helper.json")
+      $copilot = [IO.File]::Exists($copilotHooks) -and [IO.File]::ReadAllText($copilotHooks).Contains("ai-helper-status-sync.ps1")
     } catch {}
   }
   $script:AgentName = if ($codex) { "codex" }
+                      elseif ($copilot) { "copilot" }
                       elseif ($env:DEVIN_PROJECT_DIR) { "devin" }
                       elseif ($env:CLAUDE_PROJECT_DIR -or $env:CLAUDECODE) { "claude" }
                       else { "other" }
@@ -459,40 +464,107 @@ function Get-CopilotRunningShells([string]$path) {
   return @($running.Values)
 }
 
+# ---- the Codex transcript -------------------------------------------------------------------------------------
+# It grows to many megabytes, so what is looked for is searched backwards from its end. One byte is read as one
+# character, so a read may start or end anywhere. Inside a message or a tool output the quotes are escaped: a key with
+# plain quotes is one of Codex's own records.
+function Open-Transcript([string]$path) {
+  return [IO.FileStream]::new($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+}
+
+function Read-TranscriptText($stream, [long]$from, [int]$length) {
+  $bytes = [byte[]]::new([int][Math]::Min([long]$length, $stream.Length - $from))
+  $stream.Position = $from
+  $count = 0
+  while ($count -lt $bytes.Length) {
+    $read = $stream.Read($bytes, $count, $bytes.Length - $count)
+    if ($read -le 0) { break }
+    $count += $read
+  }
+  return [Text.Encoding]::GetEncoding(28591).GetString($bytes, 0, $count)
+}
+
+# Where the last $key that starts before $end is, or -1.
+function Find-InTranscript($stream, [string]$key, [long]$end) {
+  for (; $end -gt 0; $end -= 1MB) {
+    $start = [Math]::Max([long]0, $end - 1MB)
+    # a block reaches into the one after it: the key may span both
+    $at = (Read-TranscriptText $stream $start ($end - $start + $key.Length - 1)).LastIndexOf($key, [StringComparison]::Ordinal)
+    if ($at -ge 0) { return $start + $at }
+  }
+  return -1
+}
+
 # Codex can have a reviewer agent decide the approvals ("auto_review"). Its PermissionRequest hook runs all the same,
 # though nobody is asked, and the payload does not say which of the two it is. The transcript does: every turn writes
-# its settings there. The last one counts. A transcript grows to many megabytes, so it is read backwards from its end.
+# its settings there. The last one counts.
 function Test-CodexAutoReview([string]$path) {
   if (-not $path) { return $false }
   try {
-    $stream = [IO.FileStream]::new($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    $stream = Open-Transcript $path
     try {
-      $encoding = [Text.Encoding]::GetEncoding(28591)   # one byte = one character, so a block may end anywhere
-      $key = '"approvals_reviewer":"'                    # inside a message or a tool output the quotes are escaped
-      $block = [byte[]]::new(1MB + 80)                   # 80: a block reaches into the next one, the key may span both
-      $size = $stream.Length
-      for ($end = $size; $end -gt 0; $end -= 1MB) {
-        $start = [Math]::Max([long]0, $end - 1MB)
-        $want = [int][Math]::Min($size - $start, $end - $start + 80)
-        $stream.Position = $start
-        $count = 0
-        while ($count -lt $want) {
-          $read = $stream.Read($block, $count, $want - $count)
-          if ($read -le 0) { break }
-          $count += $read
-        }
-        $text = $encoding.GetString($block, 0, $count)
-        $at = $text.LastIndexOf($key, [StringComparison]::Ordinal)
-        if ($at -ge 0) {
-          $value = $text.Substring($at + $key.Length, [Math]::Min(40, $text.Length - $at - $key.Length))
-          return $value -match '^(auto_review|guardian_subagent)"'
-        }
-      }
+      $key = '"approvals_reviewer":"'
+      $at = Find-InTranscript $stream $key $stream.Length
+      if ($at -ge 0) { return (Read-TranscriptText $stream ($at + $key.Length) 40) -match '^(auto_review|guardian_subagent)"' }
     } finally {
       $stream.Dispose()
     }
   } catch {}
   return $false       # not known: the light asks for you, as it did before
+}
+
+# Codex writes its plan limits to the transcript after every answer (a "token_count" record with "rate_limits"), so the
+# usage gauge needs no request. Returns @{ time = <ticks>; used = <percent of the 5 hour window>; resets = <unix seconds> }.
+function Get-CodexRateLimit([string]$path) {
+  if (-not $path) { return $null }
+  try {
+    $stream = Open-Transcript $path
+    try {
+      $end = $stream.Length
+      for ($i = 0; $i -lt 3; $i++) {       # a record of another kind can hold the same key: then look further back
+        $at = Find-InTranscript $stream '"rate_limits":{' $end
+        if ($at -lt 0) { break }
+        $from = [Math]::Max([long]0, $at - 16KB)
+        $text = Read-TranscriptText $stream $from 32KB
+        $start = $text.LastIndexOf([char]10, [int]($at - $from)) + 1
+        $stop = $text.IndexOf([char]10, [int]($at - $from))
+        if ($stop -lt 0) { $stop = $text.Length }
+        try {
+          $record = ConvertFrom-HookJson $text.Substring($start, $stop - $start)
+          $window = $record.payload.rate_limits.primary
+          if ($record.payload.type -eq "token_count" -and $null -ne $window.used_percent -and $window.resets_at) {
+            return @{ time = ([DateTime]$record.timestamp).ToUniversalTime().Ticks
+                      used = [double]$window.used_percent; resets = [long]$window.resets_at }
+          }
+        } catch {}
+        $end = $at
+      }
+    } finally {
+      $stream.Dispose()
+    }
+  } catch {}
+  return $null
+}
+
+# What is left of the 5 hour window, to the device's usage gauge, tagged "Codex". The newest record seen wins: a
+# conversation that was idle for a while must not take the gauge back to what it knew then. Returns the note for the log.
+function Sync-CodexUsage([string]$transcript) {
+  $usageScript = [IO.Path]::Combine($PSScriptRoot, "ai-helper-usage-sync.ps1")
+  if (-not [IO.File]::Exists($usageScript)) { return "" }
+
+  $limit = Get-CodexRateLimit $transcript
+  $memory = [IO.Path]::Combine((Get-StateDir), "ai-helper-codex-usage.txt")
+  try {
+    $f = [IO.File]::ReadAllText($memory).Split("|")
+    if (-not $limit -or [long]$f[0] -gt $limit.time) { $limit = @{ time = [long]$f[0]; used = [double]$f[1]; resets = [long]$f[2] } }
+  } catch {}
+  if (-not $limit) { return "" }
+  try { [IO.File]::WriteAllText($memory, "$($limit.time)|$($limit.used)|$($limit.resets)") } catch {}
+  if ($limit.resets -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) { return "" }    # that window is over
+
+  $left = [Math]::Max(0, [Math]::Min(100, [int][Math]::Round(100 - $limit.used)))
+  try { $null = & $usageScript -Override $left -Source "Codex" } catch { return " usage=failed" }
+  return " usage=$left"
 }
 
 # Background work that will wake the agent again: its turn has ended, the task has not.
@@ -696,7 +768,12 @@ try {
   }
   if ($state.note) { $result = if ($result -eq "unchanged") { $state.note } else { "$($state.note); $result" } }
   $awaiting = if ($script:AwaitedCount) { " awaiting=$($script:AwaitedCount)" } else { "" }
-  Write-HookLog "mode=$Mode filter=$PayloadFilter status=$status result=$result$awaiting$ids previous=$($state.previous) device=$shown sessions=$($state.active)$(Get-Timing)"
+  # The same two events as Claude Code's usage hook. Not when the device did not answer: that would be a second wait.
+  $usage = ""
+  if ($agent -eq "codex" -and $eventName -in @("UserPromptSubmit", "Stop") -and -not $DryRun -and $result -notlike "*unreachable*") {
+    $usage = Sync-CodexUsage (Get-PayloadValue -payload $payload -names @("transcript_path"))
+  }
+  Write-HookLog "mode=$Mode filter=$PayloadFilter status=$status result=$result$usage$awaiting$ids previous=$($state.previous) device=$shown sessions=$($state.active)$(Get-Timing)"
 } catch {
   Write-HookLog "mode=$Mode filter=$PayloadFilter error=$($_.Exception.Message)"
 }

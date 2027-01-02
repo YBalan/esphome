@@ -392,6 +392,7 @@ POST http://<device-ip>/text/AI%20Helper%20Usage%20Source/set?value=Claude%20Cod
 
   > Note: this uses your stored Claude credentials to make one tiny extra request per turn, and relies on undocumented rate-limit headers that Anthropic could change.
 
+- **OpenAI Codex** reports what is left of its 5-hour window, tagged `Codex`, on `UserPromptSubmit` and `Stop`. It needs no request: Codex writes its limits into the conversation's transcript, which the status hook reads ([details](tools/codex-hooks/README.md#usage-gauge)). There is one gauge, so it shows whichever of Claude Code and Codex reported last.
 - **GitHub Copilot** has its own separate quota (not Claude's) with no equivalent hook-accessible usage feed, so there is **no automatic gauge for it**. `.github/copilot-instructions.md` used to tell Copilot to post a best-effort estimate tagged `Usage Source = GitHub Copilot`; those instructions were removed (`c36fc19`), so today it can only be set by hand with the REST calls above (see [GitHub Copilot](#github-copilot)).
 
 ### Claude Code
@@ -437,7 +438,7 @@ Copilot (CLI and the desktop app) gets the same status light through its own **u
 powershell -NoProfile -ExecutionPolicy Bypass -File ai-helper\tools\copilot-hooks\install.ps1
 ```
 
-or the VS Code task **`AI Helper: install Copilot hooks`** (plus `AI Helper: check Copilot hooks (no changes)` for the read-only check), then restart the Copilot session. Event mapping and the deliberate differences from the Claude wiring (no `PreToolUse` hook, `Stop` lands on `Done`, no usage sync) are documented in [`tools/copilot-hooks/README.md`](tools/copilot-hooks/README.md). After a Copilot session the shared `%TEMP%\ai-helper-status-hooks\hook.log` shows the runs as `[other]` lines.
+or the VS Code task **`AI Helper: install Copilot hooks`** (plus `AI Helper: check Copilot hooks (no changes)` for the read-only check), then restart the Copilot session. Event mapping and the deliberate differences from the Claude wiring (no `PreToolUse` hook, `Stop` lands on `Done`, no usage sync) are documented in [`tools/copilot-hooks/README.md`](tools/copilot-hooks/README.md). After a Copilot session the shared `%TEMP%\ai-helper-status-hooks\hook.log` shows the runs as `[copilot]` lines.
 
 There is no other Copilot integration: [`.github/copilot-instructions.md`](../.github/copilot-instructions.md) is empty (the manual `curl.exe` status/usage protocol was removed as outdated in `c36fc19`). The webhooks can still be pressed by hand:
 

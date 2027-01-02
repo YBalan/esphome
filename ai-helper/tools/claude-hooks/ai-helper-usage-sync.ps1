@@ -19,10 +19,12 @@
 #
 # `-Override <percent>` skips the ping and posts a fixed value (manual/testing).
 #
-# Claude Code only. Copilot CLI can run the same Claude-style hooks, but this figure is the
+# The request is for Claude Code only. Copilot CLI can run the same Claude-style hooks, but this figure is the
 # Claude plan's, so outside a Claude Code session (no CLAUDE_PROJECT_DIR / CLAUDECODE in the
 # environment) the script does nothing, unless `-Override` is given. Devin (DEVIN_PROJECT_DIR set) is
 # skipped as well: it has no hook-accessible usage feed and this figure would be wrong for it.
+# Codex has its own limits: its status hook reads them from the transcript and calls this script with
+# `-Override <percent> -Source Codex`, to post them.
 
 param(
   # empty = the address of the WiFi semaphore from AI_HELPER_WEBHOOK_HOST / ~/.ai-helper/webhook (install-webhook), else 172.16.1.15
@@ -50,7 +52,13 @@ if ($Override -lt 0 -and -not $env:CLAUDE_PROJECT_DIR -and -not $env:CLAUDECODE)
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 
 function Get-HeaderValue($response, $name) {
-  if ($null -eq $response) { return $null }
+  if ($null -eq $response -or $null -eq $response.Headers) { return $null }
+  # PowerShell 7 gives an error response (429 when the limit is used up) headers without .Keys.
+  if ($response.Headers.PSObject.Methods['TryGetValues']) {
+    $values = $null
+    if ($response.Headers.TryGetValues($name, [ref]$values)) { return ($values -join ',') }
+    return $null
+  }
   foreach ($key in $response.Headers.Keys) {
     if ($key -ieq $name) {
       $v = $response.Headers[$key]

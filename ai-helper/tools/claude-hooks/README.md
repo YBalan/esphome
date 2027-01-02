@@ -34,7 +34,7 @@ hook command and a few OS details differ, and the installer picks them:
 | | Windows | macOS / Linux |
 |---|---|---|
 | install | `install-usb` / `install-webhook` / `install-mqtt` (`.bat` in the zip; `tools/install-usb.ps1` from a clone) or `install.ps1` | `install-usb.command` / `install-webhook.command` / `install-mqtt.command` (macOS zip), `pwsh -File tools/install-usb.ps1` (Linux), or `pwsh -File install.ps1` (macOS: `brew install --cask powershell` once) |
-| hook command (generated from the `{{POWERSHELL}}` / `{{HOME}}` template in `settings-hooks.json`) | `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '... $env:USERPROFILE ...'` | `'/opt/homebrew/bin/pwsh' -NoProfile -Command '... $HOME ...'` (the absolute path the installer found, see below) |
+| hook command (generated from the `{{POWERSHELL}}` / `{{HOME}}` template in `settings-hooks.json`) | `pwsh.exe -NoProfile -ExecutionPolicy Bypass -Command '... $env:USERPROFILE ...'` (`powershell.exe` without PowerShell 7; run the installer again after you add or remove it) | `'/opt/homebrew/bin/pwsh' -NoProfile -Command '... $HOME ...'` (the absolute path the installer found, see below) |
 | the board's port | found through the registry (`COMn`) | macOS `/dev/cu.usbmodem*` (found with `ioreg`), Linux `/dev/ttyACM*` (found in `/sys`); VID 303A, PID 1001 |
 | stored transport setting | `setx AI_HELPER_TRANSPORT` (user variable) | `~/.ai-helper/transport` (first line; also read on Windows) |
 | MQTT password in `~/.ai-helper/mqtt.json` | DPAPI (this user, this PC) | `plain:` text in a file with mode 600 |
@@ -47,7 +47,7 @@ Copilot hook has both commands.
 
 | Agent | Definition (installed by) | Windows command | macOS / Linux command |
 |---|---|---|---|
-| Claude Code | `settings-hooks.json` -> `~/.claude/settings.json` (`claude-hooks/install.ps1`) | `powershell.exe ... -Command '...'` | `'<abs path>/pwsh' -NoProfile -Command '...'` |
+| Claude Code | `settings-hooks.json` -> `~/.claude/settings.json` (`claude-hooks/install.ps1`) | `pwsh.exe ... -Command '...'` (`powershell.exe` without PowerShell 7) | `'<abs path>/pwsh' -NoProfile -Command '...'` |
 | Devin (CLI, Desktop) | reads the same `~/.claude/settings.json`; `DEVIN_PROJECT_DIR` marks it | same as Claude | same as Claude |
 | GitHub Copilot | `ai-helper.json` -> `~/.copilot/hooks/` (`copilot-hooks/install.ps1`) | its `powershell` field | its `bash` field (`'<abs path>/pwsh' -NoProfile -File ...`) |
 | OpenAI Codex (desktop app, CLI) | `hooks.template.json` -> `~/.codex/hooks.json` (`codex-hooks/install.ps1`) | `pwsh.exe ... -File "<script>"` (`powershell.exe` without PowerShell 7) | `'<abs path>/pwsh' -NoProfile -File "<script>"` |
@@ -91,14 +91,14 @@ implementation), so every rule below about the script applies there too. Copilot
 | Script | What it does |
 |---|---|
 | `ai-helper-status-sync.ps1 -Mode <status> [-Force]` | Sends the status to the USB semaphore and/or presses the status webhook on the WiFi device, per `AI_HELPER_TRANSPORT` (skips as `unchanged` only when the status equals the cached one **and** the wanted transport(s) already got it, so with `both` a USB-only delivery is still followed by the WiFi call; the last status and how it was delivered, `<status>\|<via>`, is cached in `%TEMP%\ai-helper-status-hooks\ai-helper-status.txt`, one file for every workspace). `-Force` sends even when the cache says it was delivered (`set-idle.bat` uses it). What is sent is the most urgent status of all conversations (`ai-helper-sessions.txt` in the same folder, [details](../../README.md#several-conversations-at-once)); `-Force` without a session id is you: `idle` forgets every conversation, any other status is sent as asked. Always exits 0 and logs to `%TEMP%\ai-helper-status-hooks\hook.log` (mode, filter, status, result, `cwd` of the workspace; the `[devin]`/`[claude]`/`[other]` tag is only a guess from environment variables, see below). |
-| `ai-helper-usage-sync.ps1` | Pushes the Claude plan usage gauge. Does nothing unless run by Claude Code (`CLAUDE_PROJECT_DIR`/`CLAUDECODE` set), never under Devin (`DEVIN_PROJECT_DIR` set), or with `-Override`. |
+| `ai-helper-usage-sync.ps1` | Pushes the Claude plan usage gauge. Does nothing unless run by Claude Code (`CLAUDE_PROJECT_DIR`/`CLAUDECODE` set), never under Devin (`DEVIN_PROJECT_DIR` set), or with `-Override`. Codex's status hook calls it with `-Override` to post [Codex's own figure](../codex-hooks/README.md#usage-gauge). |
 | `ai-helper-usb.ps1` | **Not a hook.** The USB transport both scripts dot-source: finds the ESP32-C3 semaphore's COM port (`VID_303A&PID_1001`), sends the command lines under a named mutex, checks the `@ok` replies, and calls the script's HTTP webhook when USB is missing or busy. Protocol, board and environment variables (`AI_HELPER_TRANSPORT`, `AI_HELPER_USB_SERIAL`): [`../../README.md`](../../README.md#usb-semaphore-esp32-c3). `AI_HELPER_TRANSPORT` is read from the process environment and, when empty there, from the stored user value, so a `setx` also works for sessions that are already running. The default `auto` skips the WiFi device while USB works; use `both` to drive both. Without this file next to them the scripts work as before, HTTP only. |
 
 Other agents run these scripts too: [Copilot](../copilot-hooks/README.md) and [Codex](../codex-hooks/README.md) have
 their own installers that copy them, and **Devin** (CLI/Desktop) reads `~/.claude/settings.json` by default, so these
 hooks fire in Devin sessions too (see [Devin](../../README.md#devin); tested live on a real Windows PC). The `[claude]`, `[codex]`,
-`[devin]` or `[other]` tag in `hook.log` is a guess: the installed folder (`.codex`, or one whose `hooks.json` runs the script), `DEVIN_PROJECT_DIR`,
-`CLAUDE_PROJECT_DIR`/`CLAUDECODE`.
+`[copilot]`, `[devin]` or `[other]` tag in `hook.log` is a guess: first the installed folder (`.codex`, or one whose `hooks.json` runs the script, is Codex;
+one with `hooks/ai-helper.json` running it is Copilot), then `DEVIN_PROJECT_DIR`, then `CLAUDE_PROJECT_DIR`/`CLAUDECODE`.
 
 Event mapping in `~/.claude/settings.json`:
 
@@ -169,8 +169,8 @@ Rules for editing the hook commands in `~/.claude/settings.json`:
 - **The wrapper reads stdin and passes it as `-PayloadJson`.** Filters and stop classification depend on the
   payload. This is belt and braces: the script falls back to reading stdin itself when `-PayloadJson` is
   empty.
-- **Keep the scripts compatible with Windows PowerShell 5.1 AND PowerShell 7.** The Windows hook commands call
-  `powershell.exe` (Codex: `pwsh.exe` where there is one); do not use PowerShell 7-only parameters such as `ConvertFrom-Json -Depth` or `?:`/`??`. Do not use
+- **Keep the scripts compatible with Windows PowerShell 5.1 AND PowerShell 7.** The Claude and Codex commands call
+  `pwsh.exe` where PowerShell 7 is installed and `powershell.exe` otherwise, and Copilot picks its own; do not use PowerShell 7-only parameters such as `ConvertFrom-Json -Depth` or `?:`/`??`. Do not use
   `%TEMP%`/`USERPROFILE` or `\` in paths unguarded: use the helpers (`Get-AiHelperTempDir`, `Get-AiHelperHome`) and nested `Join-Path`. On 5.1 that
   throws, the script's `catch` turns it into a null payload, and every payload-based decision silently
   breaks (every filter fails closed and `classify-stop` always says `done`). This script did exactly that
@@ -201,8 +201,9 @@ Rules for editing the hook commands in `~/.claude/settings.json`:
 - Copilot tool names are lower case (`ask_user`), Claude's are capitalised (`AskUserQuestion`), Devin's are
   `ask_user_question` / `exit_plan_mode`; matchers list all of them.
 - **Do not identify the runner only from `CLAUDE_PROJECT_DIR` or `CLAUDECODE`.** VS Code's Claude-hook
-  compatibility runner and Devin can set Claude-style environment variables, so the `[devin]`/`[claude]`/`[other]`
-  log tag is only a guess (`[devin]` when `DEVIN_PROJECT_DIR` is set, checked first). Filter on the hook payload
+  compatibility runner, Copilot in VS Code and Devin can set Claude-style environment variables. The installed Codex and
+  Copilot copies are therefore named by their folder; for the others the `[devin]`/`[claude]`/`[other]`
+  log tag is only a guess (`[devin]` when `DEVIN_PROJECT_DIR` is set, checked before the Claude variables). Filter on the hook payload
   instead. (`ai-helper-usage-sync.ps1` still decides this from the environment: it does nothing when
   `DEVIN_PROJECT_DIR` is set; see its header.)
 - **Devin** (Desktop/CLI) reads `~/.claude/settings.json` too. Its payloads may have no `cwd`; the log then uses

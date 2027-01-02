@@ -79,8 +79,8 @@ Rules for editing the `powershell` commands in `ai-helper.json`:
   filters or events.
 
 Diagnostics are shared with the Claude hooks: every run appends one line to
-`%TEMP%\ai-helper-status-hooks\hook.log`, tagged `[other]` in Copilot sessions (no `CLAUDE_PROJECT_DIR` /
-`CLAUDECODE` in the environment), and the last sent status is cached in
+`%TEMP%\ai-helper-status-hooks\hook.log`, tagged `[copilot]` in Copilot sessions (the script sees `ai-helper.json`
+next to its folder; Copilot in VS Code also sets the Claude variables, so the environment cannot tell), and the last sent status is cached in
 `%TEMP%\ai-helper-status-hooks\ai-helper-status.txt` (what the light was last told). Each conversation of each agent
 has its own status and the light shows the most urgent one ([several conversations](../../README.md#several-conversations-at-once));
 unchanged statuses are not re-sent (the state file also records how the status was delivered, `usb`, `http` or `usb+http`, so with `AI_HELPER_TRANSPORT=both` a status that only reached the USB board is still sent to the WiFi device). If the light does not follow Copilot, check that

@@ -9,8 +9,8 @@ Installs the AI Helper Codex hooks at USER level (Codex desktop app and Codex CL
   Uninstall:      install.ps1 -Uninstall [-Check]     take the AI Helper out again (see "Uninstall" below); tools/uninstall.ps1 does it for every agent
 
 What it does:
-  1. copies ai-helper-status-sync.ps1 and ai-helper-usb.ps1 (the shared scripts of ..\claude-hooks\) and this folder's
-     README to <CodexDir>\hooks\ai-helper\
+  1. copies ai-helper-status-sync.ps1, ai-helper-usage-sync.ps1 and ai-helper-usb.ps1 (the shared scripts of
+     ..\claude-hooks\) and this folder's README to <CodexDir>\hooks\ai-helper\
   2. merges hooks.template.json into <CodexDir>\hooks.json. The {{SCRIPT}} placeholder becomes the absolute path of the
      installed status script (forward slashes, so the command works whichever shell Codex uses on Windows), and
      {{POWERSHELL}} the command that runs it on this OS (Windows: pwsh.exe where PowerShell 7 is installed, because it
@@ -25,8 +25,8 @@ What it does:
   3. whatever it changes is first copied to <CodexDir>\backups\ai-helper-install-<time>\
 <CodexDir> is $env:CODEX_HOME when set, otherwise ~\.codex.
 Running it again when nothing differs changes nothing. An unreadable hooks.json is never touched. The usage-sync
-script is NOT installed: it reports the Claude plan.
-Uninstall (-Uninstall): removes ONLY what the install added: the three files in <CodexDir>\hooks\ai-helper\ (any other file you
+script has no hook of its own here: the status script reads Codex's limits from the transcript and calls it to post them.
+Uninstall (-Uninstall): removes ONLY what the install added: the four files in <CodexDir>\hooks\ai-helper\ (any other file you
   put there stays, and so does the folder) and the hooks of hooks.json whose command runs ai-helper-status-sync.ps1 /
   ai-helper-usage-sync.ps1. Every other hook (also one that shares a group with ours), every other event and every other key
   stays; an emptied group, event or "hooks" block goes, and hooks.json itself only when nothing else is left in it. The files are
@@ -185,7 +185,8 @@ function Show-CodexState {
 # ---- uninstall: take out what this installer put in, nothing else -----------------------------------------------
 if ($Uninstall) {
   $backupDir = Join-Path (Join-Path $CodexDir 'backups') ('ai-helper-uninstall-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-  $files = 'ai-helper-status-sync.ps1', 'ai-helper-usb.ps1', 'README.md'        # what the install copies to hooks/ai-helper
+  # what the install copies to hooks/ai-helper
+  $files = 'ai-helper-status-sync.ps1', 'ai-helper-usage-sync.ps1', 'ai-helper-usb.ps1', 'README.md'
   function Get-HookList($group) { return @(@($group.hooks) | Where-Object { $_ }) }
   function Remove-EmptyDir([string]$dir) {
     if ((Test-Path -LiteralPath $dir) -and @(Get-ChildItem -LiteralPath $dir -Force).Count -eq 0) { Remove-Item -LiteralPath $dir -Force }
@@ -255,6 +256,7 @@ if ($Uninstall) {
 # ---- 1. scripts + README -------------------------------------------------------------------------------------
 $map = @(
   @{ from = (Join-Path $claudeHooks 'ai-helper-status-sync.ps1'); name = 'ai-helper-status-sync.ps1' },
+  @{ from = (Join-Path $claudeHooks 'ai-helper-usage-sync.ps1');  name = 'ai-helper-usage-sync.ps1' },
   @{ from = (Join-Path $claudeHooks 'ai-helper-usb.ps1');         name = 'ai-helper-usb.ps1' },
   @{ from = (Join-Path $src 'README.md');                         name = 'README.md' }
 )
