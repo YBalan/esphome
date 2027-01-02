@@ -48,7 +48,7 @@ $onWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or [bool]$IsWindows
 $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
 $dataDir = Join-Path $homeDir '.ai-helper'
 $known = @('claude', 'copilot', 'codex')
-# the PowerShell that runs the agent installers: Windows PowerShell 5.1 on Windows (as the hooks do), else this pwsh
+# the PowerShell that runs the agent installers: Windows PowerShell 5.1 on Windows (always there), else this pwsh
 $psHost = if ($onWindows) { 'powershell.exe' } else { (Get-Process -Id $PID).Path }
 $psArgs = if ($onWindows) { @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File') } else { @('-NoProfile', '-File') }
 $ownedScript = 'ai-helper-(status|usage)-sync\.ps1'

@@ -47,7 +47,7 @@ $configDir = Join-Path $homeDir '.ai-helper'
 $configFile = Join-Path $configDir 'mqtt.json'
 $transportFile = Join-Path $configDir 'transport'
 $helper = Join-Path (Join-Path $here 'claude-hooks') 'ai-helper-usb.ps1'
-# the PowerShell that runs the hook installers: Windows PowerShell 5.1 on Windows (as the hooks do), else this pwsh
+# the PowerShell that runs the hook installers: Windows PowerShell 5.1 on Windows (always there), else this pwsh
 $psHost = if ($onWindows) { 'powershell.exe' } else { (Get-Process -Id $PID).Path }
 $psArgs = if ($onWindows) { @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File') } else { @('-NoProfile', '-File') }
 

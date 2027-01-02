@@ -40,7 +40,9 @@ $helper = Join-Path (Join-Path $PSScriptRoot 'claude-hooks') 'ai-helper-usb.ps1'
 if (-not (Test-Path $helper)) { $helper = $installedHelper }
 $statusScript = Join-Path $hookDir 'ai-helper-status-sync.ps1'
 # the PowerShell the hook commands start, and the $HOME expression they use
-$psHost = if ($onWindows) { 'powershell.exe' } else { 'pwsh' }
+$psHost = if (-not $onWindows) { 'pwsh' }
+  elseif ($agent -eq 'claude' -and (Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue)) { 'pwsh.exe' }
+  else { 'powershell.exe' }
 $psArgs = if ($onWindows) { @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command') } else { @('-NoProfile', '-Command') }
 $homeExpr = if ($onWindows) { '$env:USERPROFILE' } else { '$HOME' }
 if (Test-Path $helper) { . $helper }

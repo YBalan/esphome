@@ -44,8 +44,8 @@ pwsh -NoProfile -File install.ps1 [-Check]                                macOS 
 or the VS Code tasks **`AI Helper: install Codex hooks`** / **`AI Helper: check Codex hooks (no changes)`**. The
 installer
 
-1. copies `ai-helper-status-sync.ps1` and `ai-helper-usb.ps1` (shared with the Claude hooks) and this README to
-   `~/.codex/hooks/ai-helper/` (`$CODEX_HOME` instead of `~/.codex` when it is set),
+1. copies `ai-helper-status-sync.ps1`, `ai-helper-usage-sync.ps1` and `ai-helper-usb.ps1` (shared with the Claude
+   hooks) and this README to `~/.codex/hooks/ai-helper/` (`$CODEX_HOME` instead of `~/.codex` when it is set),
 2. **merges** [`hooks.template.json`](hooks.template.json) into `~/.codex/hooks.json`: your own hooks (also on the
    same events, with their matchers, also one that shares a group with ours) and every other key stay; only hooks that
    run `ai-helper-status-sync.ps1` / `ai-helper-usage-sync.ps1`, from any folder, are replaced, so nothing is doubled.
@@ -92,6 +92,7 @@ Get-Content "$env:TEMP\ai-helper-status-hooks\hook.log" -Tail 20
 | `result=device unreachable (...)` | the hook ran; the semaphore did not answer |
 | `result=ignored reason=hidden_codex_thread` | a thread that is not saved to disk (no `transcript_path`) |
 | `result=ignored reason=turn_already_completed` | a tool event that arrived after its turn ended |
+| `usage=51` | the usage gauge was told that 51 % of the 5-hour window is left ([Usage gauge](#usage-gauge)) |
 | `error=...` | the script failed; the message says why |
 | `device=...` | what the light shows now, from all conversations (`status=` is only this event's) |
 
@@ -136,6 +137,20 @@ then type `/hooks` inside the CLI. Without `--no-daemon` it answered "This CLI h
 | `SessionEnd` | `idle` | `Idle` |
 
 That is the status of **one conversation**. The light shows the most urgent status of all of them (next section).
+
+## Usage gauge
+
+On `UserPromptSubmit` and `Stop` the semaphore's `Usage Remaining` is set to what is left of your **Codex 5-hour
+window**, and `Usage Source` to `Codex`. No request is made for it: Codex writes its limits into the transcript after
+every answer, and the status script reads the newest record and hands it to `ai-helper-usage-sync.ps1`.
+
+- There is **one gauge** on the device: it shows whichever of Claude Code and Codex reported last.
+- The newest record any conversation has seen counts (`ai-helper-codex-usage.txt` next to `hook.log`), so going back to
+  an old conversation does not turn the gauge back. Once the 5-hour window of that record is over, nothing is sent until
+  Codex writes a new one.
+- The transcript's format is not documented. If Codex changes it, the gauge is no longer updated by Codex; the light
+  works as before.
+- The weekly window is not shown.
 
 ## Several conversations
 
@@ -196,7 +211,8 @@ measured twice):
 
 Inside the Codex app hooks took some 0.7 s longer, so **on Windows without PowerShell 7 these two hooks can still be cut
 off**. The conversation is recorded before anything is sent, and a send that was cut off is not remembered as delivered,
-so the next event of any conversation puts the light right. These two wait at most 1 s for the device.
+so the next event of any conversation puts the light right. These two wait at most 1 s for the device, and at most 1.5 s
+for another hook that is writing the table of conversations (the other hooks wait up to 5 s for it).
 
 The `[codex]` tag in `hook.log` comes from where the script is installed (a `.codex` folder, or a folder whose
 `hooks.json` runs it), so a `CODEX_HOME` with another name is tagged too.

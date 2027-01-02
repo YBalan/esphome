@@ -42,7 +42,7 @@ function Invoke-AiHelperSend([string[]]$UsbLines, [scriptblock]$Http, [switch]$F
   if ($env:STUB_DELAY_MS) { [Threading.Thread]::Sleep([int]$env:STUB_DELAY_MS) }
   if ($env:STUB_DOWN) { return @{ sent = $false; via = ""; why = "stub: down" } }
   for ($i = 0; $i -lt 50; $i++) {
-    try { [IO.File]::AppendAllText($env:STUB_DEVICE, $UsbLines[0] + "`n"); break } catch { [Threading.Thread]::Sleep(20) }
+    try { [IO.File]::AppendAllText($env:STUB_DEVICE, ($UsbLines -join "; ") + "`n"); break } catch { [Threading.Thread]::Sleep(20) }
   }
   return @{ sent = $true; via = "http"; why = "" }
 }
@@ -259,6 +259,35 @@ try {
   Send-Codex 'A' 'PermissionRequest' 'a1' $with
   Expect '... also where the setting spans two read blocks' 'reasoning'
 
+  Write-Host '=== Codex usage: from the rate limits in the transcript'
+  Reset-State
+  $usageScript = Join-Path (Split-Path $codexScript) 'ai-helper-usage-sync.ps1'
+  Copy-Item (Join-Path $hookSource 'ai-helper-usage-sync.ps1') $usageScript -Force
+  $future = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 3600
+  $record = { param($used, $minute, $resets) '{"timestamp":"2027-01-01T10:' + $minute + ':00.000Z","type":"event_msg","payload":{"type":"token_count","info":{},"rate_limits":{"limit_id":"codex","primary":{"used_percent":' + $used + ',"window_minutes":300,"resets_at":' + $resets + '},"secondary":null}}}' + "`n" }
+  function Get-Usage { return @(Get-Device | Where-Object { $_ -like 'usage *' }) }
+  $newer = Join-Path $root 'newer.jsonl'
+  $older = Join-Path $root 'older.jsonl'
+  # behind the record: another kind of record with the same key, then more than one read block with the key only quoted
+  $behind = '{"type":"event_msg","payload":{"type":"mcp_tool_call_end","rate_limits":{"primary":{"used_percent":99,"resets_at":1}}}}' + "`n" +
+    '{"type":"response_item","payload":{"output":"\"rate_limits\":{' + ('x' * 3MB) + '"}}' + "`n"
+  [IO.File]::WriteAllText($newer, (& $record '49.0' '30' $future) + $behind, $utf8NoBom)
+  [IO.File]::WriteAllText($older, (& $record '10.0' '00' $future), $utf8NoBom)
+  Send-Codex 'A' 'UserPromptSubmit' 'a1' @{ transcript_path = $newer }
+  Check 'a prompt: what is left of the 5 hour window goes to the gauge, tagged Codex' ((@(Get-Usage)[-1] -eq 'usage 51; source Codex') -and ((Get-LogTail 1) -match ' usage=51 ')) "$(Get-Device); $(Get-LogTail 1)"
+  Send-Codex 'A' 'PostToolUse' 'a1' @{ transcript_path = $newer }
+  Check '... not on every tool call' (@(Get-Usage).Count -eq 1) "$(Get-Device)"
+  Send-Codex 'B' 'Stop' 'b1' @{ transcript_path = $older }
+  Check 'an older record of another conversation does not take the gauge back' ((@(Get-Usage).Count -eq 2) -and (@(Get-Usage)[-1] -eq 'usage 51; source Codex')) "$(Get-Device)"
+  Reset-State
+  [IO.File]::WriteAllText($older, (& $record '80.0' '00' ($future - 7200)), $utf8NoBom)
+  Send-Codex 'B' 'Stop' 'b1' @{ transcript_path = $older }
+  Check 'a window that is over says nothing' (@(Get-Usage).Count -eq 0) "$(Get-Device)"
+  Reset-State
+  Send-Codex 'B' 'Stop' 'b1' @{ transcript_path = (Join-Path $root 'no-such.jsonl') }
+  Check 'no transcript to read: the status only' ((@(Get-Usage).Count -eq 0) -and ((Get-Shown) -eq 'done')) "$(Get-Device)"
+  Remove-Item -LiteralPath $usageScript -Force
+
   Write-Host '=== several agents'
   Reset-State
   Send-Claude 'C' 'UserPromptSubmit'
@@ -278,6 +307,14 @@ try {
   & $claudeScript -Mode reasoning -PayloadJson '{"sessionId":"copilot-1","cwd":"/w"}'
   Send-Codex 'A' 'UserPromptSubmit' 'a1' ; Send-Codex 'A' 'Stop' 'a1'
   Expect 'a sessionId in camelCase (Copilot) is a conversation too' 'reasoning'
+  Reset-State
+  $copilotDir = Join-Path $root 'copilot home'
+  $copilotScript = New-HookFolder $copilotDir $false
+  [IO.File]::WriteAllText((Join-Path $copilotDir 'hooks/ai-helper.json'), '{"note":"ai-helper-status-sync.ps1"}', $utf8NoBom)
+  $env:CLAUDE_PROJECT_DIR = $root     # Copilot in VS Code sets the Claude variables
+  try { & $copilotScript -Mode reasoning -PayloadJson '{"session_id":"vs","cwd":"/w"}' }
+  finally { Remove-Item Env:CLAUDE_PROJECT_DIR -ErrorAction SilentlyContinue }
+  Check 'the installed Copilot copy is named copilot, also with the Claude variables set' (((Get-LogTail 1) -match '\[copilot\]') -and ((Get-State 'ai-helper-sessions.txt') -match "copilot:vs`t")) (Get-LogTail 1)
 
   Write-Host '=== no session id, and by hand'
   Reset-State
@@ -381,6 +418,20 @@ try {
   Expect '... and the device ends on done' 'done'
   Check '... with every conversation done' (@((Get-State 'ai-helper-sessions.txt') -split "`r?`n" | Where-Object { $_ -match "`tdone`t" }).Count -eq 10) (Get-State 'ai-helper-sessions.txt')
   Check '... and a log line for each hook' (@((Get-State 'hook.log') -split "`r?`n" | Where-Object { $_ -match 'result=' }).Count -eq 20) (Get-LogTail)
+  # How long a hook waits for the table, without relying on load: the lock is held here all along. A hook takes it
+  # twice (to record, and to look again after sending), so the time it logs holds two waits.
+  function Get-HookMs { if ((Get-LogTail 1) -match ' ms=(\d+)') { return [int]$Matches[1] }; return -1 }
+  Reset-State
+  New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+  $held = [IO.File]::Open((Join-Path $stateDir 'ai-helper-sessions.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+  try {
+    $bad = Wait-Hooks @(Start-Hook $codexScript 'reasoning' (New-Payload 'w' 'UserPromptSubmit' 'w1')) 60
+    $normal = Get-HookMs
+    Check 'a held lock: a hook waits 5 seconds for it each time, then goes on and records' (($bad -eq 0) -and ($normal -ge 9900) -and ((Get-State 'ai-helper-sessions.txt') -match "codex:w`treasoning")) "$normal ms; $(Get-LogTail 1)"
+    $bad = Wait-Hooks @(Start-Hook $codexScript 'idle' (New-Payload 'w' 'Interrupt' 'w1')) 60
+    $brief = Get-HookMs
+    Check "... Codex's 3 second hooks wait much less, and record too" (($bad -eq 0) -and ($brief -ge 2900) -and ($brief -lt 8000) -and ((Get-State 'ai-helper-sessions.txt') -match "codex:w`tidle")) "$brief ms; $(Get-LogTail 1)"
+  } finally { $held.Dispose() }
   # a slow send of an older status arrives after a newer one: the older hook looks again and corrects the device
   Reset-State
   Send-Codex 'A' 'UserPromptSubmit' 'a1'

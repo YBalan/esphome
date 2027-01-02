@@ -23,10 +23,12 @@ Uninstall (-Uninstall): removes ONLY what the install added: the four files in <
   settings.json stops it before anything is changed. With -Check it only lists what it would remove: exit 0 = nothing of
   ours is installed, exit 3 = there is something to remove. Safe to run again.
 settings-hooks.json is a template: {{POWERSHELL}} and {{HOME}} become the command that runs the scripts on this OS
-(Windows: powershell.exe + $env:USERPROFILE, as before; macOS/Linux: the absolute path of pwsh, quoted for the shell, + $HOME:
-an agent started from Finder / the Dock has no Homebrew in its PATH, so a bare pwsh would never start).
-Works on Windows PowerShell 5.1 (what a fresh Windows has, and what the Windows hook commands run) and on PowerShell 7
-on Windows, macOS and Linux. Keep this file ASCII.
+(Windows: pwsh.exe where PowerShell 7 is installed, because it starts much quicker and the agent waits for its hooks,
+else powershell.exe, + $env:USERPROFILE; run the installer again after you add or remove PowerShell 7. macOS/Linux: the
+absolute path of pwsh, quoted for the shell, + $HOME: an agent started from Finder / the Dock has no Homebrew in its
+PATH, so a bare pwsh would never start).
+Works on Windows PowerShell 5.1 (what a fresh Windows has) and on PowerShell 7 on Windows, macOS and Linux, and so do
+the installed scripts. Keep this file ASCII.
 #>
 param(
   [string]$ClaudeDir = (Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) '.claude'),
@@ -47,7 +49,7 @@ $todo         = New-Object System.Collections.Generic.List[string]
 
 function Read-Text([string]$path) { ([IO.File]::ReadAllText($path)) -replace "`r`n", "`n" }
 
-# The hook command line of this OS. Windows keeps powershell.exe (5.1 is always there); elsewhere PowerShell 7 is pwsh,
+# The hook command line of this OS. Windows: see Get-SnippetText. Elsewhere PowerShell 7 is pwsh,
 # by its ABSOLUTE path: an agent started from Finder / the Dock / a desktop launcher does not get the shell's PATH
 # (Homebrew's /opt/homebrew/bin is not in it), so a bare pwsh would install fine and then no hook would ever start.
 $onWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or [bool]$IsWindows
@@ -69,8 +71,12 @@ function ConvertTo-JsonText([string]$s) { return $s.Replace('\', '\\').Replace('
 
 function Get-SnippetText {
   $text = Get-Content -Raw -Encoding UTF8 $snippetPath
-  if ($onWindows) { $ps = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command'; $home_ = '$env:USERPROFILE' }
-  else { $ps = (ConvertTo-ShellWord (Get-PwshPath)) + ' -NoProfile -Command'; $home_ = '$HOME' }
+  if ($onWindows) {
+    # PowerShell 7 where there is one, else Windows PowerShell (5.1 is always there). By name, not by path: the Store
+    # version moves on every update.
+    $exe = if (Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue) { 'pwsh.exe' } else { 'powershell.exe' }
+    $ps = "$exe -NoProfile -ExecutionPolicy Bypass -Command"; $home_ = '$env:USERPROFILE'
+  } else { $ps = (ConvertTo-ShellWord (Get-PwshPath)) + ' -NoProfile -Command'; $home_ = '$HOME' }
   return $text.Replace('{{POWERSHELL}}', (ConvertTo-JsonText $ps)).Replace('{{HOME}}', $home_)
 }
 
