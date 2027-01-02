@@ -208,13 +208,16 @@ function Get-ShownStatus($table) {
 
 # Hooks of several conversations run at the same moment: one at a time reads, changes and writes the table. A locked
 # file, not a named mutex: it is freed when a hook is killed, and it works the same on every OS. Nothing slow (no
-# network, no serial port) happens while it is held; if it stays busy the hook goes on without it rather than wait.
+# network, no serial port) happens while it is held, but on a busy machine a hook still holds it for some tenths of a
+# second, so ten that start together need seconds to get through. Each waits up to $script:LockWaitMs; only if it stays
+# busy longer does a hook go on without it, and may then lose what another one writes.
 function Open-SessionLock([string]$dir) {
   $path = [IO.Path]::Combine($dir, "ai-helper-sessions.lock")
-  for ($i = 0; $i -lt 100; $i++) {
+  $waited = [Diagnostics.Stopwatch]::StartNew()
+  do {
     try { return [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
     catch { [Threading.Thread]::Sleep(15) }
-  }
+  } while ($waited.ElapsedMilliseconds -lt $script:LockWaitMs)
   return $null
 }
 
@@ -714,8 +717,10 @@ try {
     $status = "reasoning"
     $ids += " reason=auto_review"
   }
-  # Codex ends these two after 3 seconds: do not wait long for a device that does not answer.
-  $script:SendTimeoutMs = if ($agent -eq "codex" -and $eventName -in @("Interrupt", "SessionEnd")) { 1000 } else { 5000 }
+  # Codex ends these two after 3 seconds: do not wait long for a device that does not answer, nor for the other hooks.
+  $brief = $agent -eq "codex" -and $eventName -in @("Interrupt", "SessionEnd")
+  $script:SendTimeoutMs = if ($brief) { 1000 } else { 5000 }
+  $script:LockWaitMs = if ($brief) { 1500 } else { 5000 }
 
   # Put it on record first: that is quick. Loading the transport and reaching the device is the slow part.
   # -Force without a conversation is somebody by hand (set-idle, diagnose-mqtt): idle forgets every conversation, any

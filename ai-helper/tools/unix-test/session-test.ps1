@@ -418,6 +418,20 @@ try {
   Expect '... and the device ends on done' 'done'
   Check '... with every conversation done' (@((Get-State 'ai-helper-sessions.txt') -split "`r?`n" | Where-Object { $_ -match "`tdone`t" }).Count -eq 10) (Get-State 'ai-helper-sessions.txt')
   Check '... and a log line for each hook' (@((Get-State 'hook.log') -split "`r?`n" | Where-Object { $_ -match 'result=' }).Count -eq 20) (Get-LogTail)
+  # How long a hook waits for the table, without relying on load: the lock is held here all along. A hook takes it
+  # twice (to record, and to look again after sending), so the time it logs holds two waits.
+  function Get-HookMs { if ((Get-LogTail 1) -match ' ms=(\d+)') { return [int]$Matches[1] }; return -1 }
+  Reset-State
+  New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+  $held = [IO.File]::Open((Join-Path $stateDir 'ai-helper-sessions.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+  try {
+    $bad = Wait-Hooks @(Start-Hook $codexScript 'reasoning' (New-Payload 'w' 'UserPromptSubmit' 'w1')) 60
+    $normal = Get-HookMs
+    Check 'a held lock: a hook waits 5 seconds for it each time, then goes on and records' (($bad -eq 0) -and ($normal -ge 9900) -and ((Get-State 'ai-helper-sessions.txt') -match "codex:w`treasoning")) "$normal ms; $(Get-LogTail 1)"
+    $bad = Wait-Hooks @(Start-Hook $codexScript 'idle' (New-Payload 'w' 'Interrupt' 'w1')) 60
+    $brief = Get-HookMs
+    Check "... Codex's 3 second hooks wait much less, and record too" (($bad -eq 0) -and ($brief -ge 2900) -and ($brief -lt 8000) -and ((Get-State 'ai-helper-sessions.txt') -match "codex:w`tidle")) "$brief ms; $(Get-LogTail 1)"
+  } finally { $held.Dispose() }
   # a slow send of an older status arrives after a newer one: the older hook looks again and corrects the device
   Reset-State
   Send-Codex 'A' 'UserPromptSubmit' 'a1'

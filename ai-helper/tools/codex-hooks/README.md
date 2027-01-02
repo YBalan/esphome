@@ -211,7 +211,8 @@ measured twice):
 
 Inside the Codex app hooks took some 0.7 s longer, so **on Windows without PowerShell 7 these two hooks can still be cut
 off**. The conversation is recorded before anything is sent, and a send that was cut off is not remembered as delivered,
-so the next event of any conversation puts the light right. These two wait at most 1 s for the device.
+so the next event of any conversation puts the light right. These two wait at most 1 s for the device, and at most 1.5 s
+for another hook that is writing the table of conversations (the other hooks wait up to 5 s for it).
 
 The `[codex]` tag in `hook.log` comes from where the script is installed (a `.codex` folder, or a folder whose
 `hooks.json` runs it), so a `CODEX_HOME` with another name is tagged too.
