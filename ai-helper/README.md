@@ -420,7 +420,7 @@ In VS Code the same thing is a task: **Terminal → Run Task… → `AI Helper: 
    | `SessionStart` (matcher `startup\|resume\|clear`) | `idle` | this session is `Idle` (the light too, unless [another conversation](#several-conversations-at-once) is working, waiting or done) |
    | `SessionEnd` | `idle` | `Idle` (the session was closed or cleared) |
 
-3. `classify-stop` mode reads the hook JSON payload from stdin, extracts the last assistant message, and pattern-matches it: mentions of asking permission → `Allow Action`, mentions of a manual step needed from the user → `Need User Action`, otherwise → `Done`.
+3. `classify-stop` mode reads the hook JSON payload from stdin, extracts the last assistant message, and looks at the sentences of its closing paragraph: a question or request for permission or a go-ahead → `Allow Action`, a request for a step the user has to do → `Need User Action`, otherwise → `Done`. A statement that only mentions those words does not count (details in [tools/claude-hooks/README.md](tools/claude-hooks/README.md)).
 4. The script is defensive by design — any HTTP failure is swallowed and it always exits 0, so a semaphore outage never blocks an agent turn. Each run appends one line to `%TEMP%\ai-helper-status-hooks\hook.log`. The hook commands have a few hard rules (single-quoted `-Command`, no `PermissionRequest`, `; exit 0`); see [`tools/claude-hooks/README.md`](tools/claude-hooks/README.md) before editing them.
 
 In addition to the status wiring above, the user-level settings also run `ai-helper-usage-sync.ps1` on two events (see [Remaining-usage gauge](#remaining-usage-gauge)):

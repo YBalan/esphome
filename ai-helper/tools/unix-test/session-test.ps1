@@ -335,6 +335,46 @@ try {
   & $claudeScript -Mode reasoning -DryRun -PayloadJson '{"session_id":"dry"}'
   Check '-DryRun records nothing' (-not ((Get-State 'ai-helper-sessions.txt') -match 'dry')) (Get-State 'ai-helper-sessions.txt')
 
+  Write-Host '=== what the closing paragraph of an answer asks for'
+  $closings = @(
+    # statements: the words are there, nothing is asked
+    @('done', "All 7 hooks still have a trust record, so there's nothing to approve again."),
+    @('done', "- **Trust:** nothing to approve again.`n- **PR:** still open and not merged."),
+    @('done', 'The hook matched the word "approve" and set `allow_action`.'),
+    @('done', 'It no longer matches "should I proceed?" in a quoted text.'),
+    @('done', "There's nothing you need to do, and no manual step is required."),
+    @('done', "Nobody is waiting for you. You don$([char]0x2019)t need to confirm anything."),
+    @('done', 'The update will be applied when you turn on the device.'),
+    @('done', 'The permission prompt is handled by the other hook.'),
+    @('done', 'Let me know if you want me to add more tests.'),
+    @('done', "Should I go on?`n`nAll tests pass."),
+    # questions and requests for a permission or a go-ahead
+    @('allow_action', 'Should I proceed?'),
+    @('allow_action', 'Want me to fix the check and add it to the PR?'),
+    @('allow_action', "I can delete the old branch.`nDo you want me to?"),
+    @('allow_action', 'Do you want me to, e.g., delete it?'),
+    @('allow_action', "Do you want me`nto delete the file?"),
+    @('allow_action', '**Can you approve the change?**'),
+    @('allow_action', "- Nothing else changed.`n- OK to proceed?"),
+    @('allow_action', 'Please confirm before I delete it.'),
+    @('allow_action', 'Type "yes" to confirm.'),
+    @('allow_action', 'I need your approval to run it.'),
+    @('allow_action', 'The change is ready and waiting for your go-ahead.'),
+    @('allow_action', 'Once you approve, I will push.'),
+    @('allow_action', 'You need to approve the hooks in Codex.'),
+    # something the user has to do
+    @('need_user_action', 'Please run `esphome upload` and send me the log.'),
+    @('need_user_action', 'The board is not answering, so you need to press the button.'),
+    @('need_user_action', 'To finish, turn on the device.'),
+    @('need_user_action', 'Can you check the wiring?'),
+    @('need_user_action', 'A manual step is left: flash the board over USB.')
+  )
+  foreach ($c in $closings) {
+    Reset-State
+    Send-Claude 'C' 'Stop' '' @{ last_assistant_message = $c[1] }
+    Expect "$($c[0]): $($c[1] -replace '[^ -~]', "'" -replace '\s+', ' ')" $c[0]
+  }
+
   Write-Host '=== replay of the reported problem: Codex Desktop runs hidden threads after each answer'
   Reset-State
   $hidden = @{ transcript_path = $null }
